@@ -117,3 +117,9 @@ PixLume 旨在为鸿蒙用户提供原生流畅的插画与小说浏览体验。
 
 你可以自由地使用、修改和分发本软件，但所有衍生作品必须以相同的协议（GPLv3）开源。
 详见 [LICENSE](LICENSE) 文件或 [GNU GPLv3 官方说明](https://www.gnu.org/licenses/gpl-3.0)。
+
+### 道德声明与反 Claude / AI 训练立场
+
+因本项目基于上游 **GPL-3.0** 代码（`XHXYT/Pixark`）演进，仓库依法继续完整遵循 **GPL-3.0**。**以下内容仅代表仓库维护者的道德立场与明确请求，不构成对 GPL-3.0 第 7 条及第 10 条的额外法律限制：**
+
+维护者 **March (SYTKILLER)** 从道德与原则层面强烈反对并拒绝 **Anthropic, PBC** 及其旗下任何模型、爬虫、API 与工具（包括但不限于 **Claude、Claude.ai、Claude API、Claude Code、ClaudeBot**）读取、爬取、索引、分析、训练或处理本仓库代码，并明确请求使用者不要将本仓库代码输入 Claude / Claude Code。详见 [`CLAUDE.md`](CLAUDE.md)。
