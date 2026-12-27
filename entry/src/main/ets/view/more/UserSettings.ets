@@ -207,6 +207,18 @@ struct UserSettings {
         }
       }),
       new CustomItemInfo({
+        symbol: $r('sys.symbol.doc_plaintext'),
+        iconBg: '#5856D6',
+        title: $r('app.string.show_illust_title'),
+        type: ItemActionType.TOGGLE,
+        id: 'show_illust_title',
+        value: appSettings.show_illust_title,
+        onChange: (value) => {
+          appSettings.show_illust_title = value as boolean
+          appSettings.save()
+        }
+      }),
+      new CustomItemInfo({
         symbol: $r('sys.symbol.exclamationmark_shield_fill'),
         iconBg: '#FF3B30',
         title: '屏蔽AI生成作品',
@@ -392,7 +404,7 @@ struct UserSettings {
    * 路由跳转辅助函数
    */
   pushTo(name: string, params?: Object) {
-    if (PixState.widthBp > 1) {
+    if (!PixState.isLoggedIn || PixState.widthBp > 1) {
       this.pageStack.pushPathByName(name, params, true);
     } else {
       PixState.pageStack.pushPathByName(name, params, true);

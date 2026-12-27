@@ -79,6 +79,8 @@ export class AppSettings {
   @Trace file_name: string = FunctionConstants.DEFAULT_SAVE_FORMAT
   @Trace share_text: string = FunctionConstants.DEFAULT_SHARE_FORMAT
   @Trace show_ai_sign: boolean = true
+  /** 瀑布流卡片下方显示标题/作者与快捷收藏按钮（默认关闭） */
+  @Trace show_illust_title: boolean = false
   /** 屏蔽 AI 生成作品：列表阶段完全隐藏（黑名单同管线），默认关闭 */
   @Trace block_ai_illust: boolean = false
   @Trace show_H: boolean = false
@@ -110,6 +112,7 @@ export class AppSettings {
       this.file_name = (json["file_name"] as string) ?? this.file_name;
       this.share_text = (json["share_text"] as string) ?? this.share_text;
       this.show_ai_sign = (json["show_ai_sign"] as boolean) ?? this.show_ai_sign;
+      this.show_illust_title = (json["show_illust_title"] as boolean) ?? this.show_illust_title;
       this.block_ai_illust = (json["block_ai_illust"] as boolean) ?? this.block_ai_illust;
       this.show_H = (json["show_H"] as boolean) ?? this.show_H;
       this.private_collecting = (json["private_collecting"] as boolean) ?? this.private_collecting;
@@ -140,6 +143,7 @@ export class AppSettings {
         "file_name": this.file_name,
         "share_text": this.share_text,
         "show_ai_sign": this.show_ai_sign,
+        "show_illust_title": this.show_illust_title,
         "block_ai_illust": this.block_ai_illust,
         "show_H": this.show_H,
         "private_collecting": this.private_collecting,
@@ -170,6 +174,7 @@ export class AppSettings {
       this.file_name = FunctionConstants.DEFAULT_SAVE_FORMAT;
       this.share_text = FunctionConstants.DEFAULT_SHARE_FORMAT;
       this.show_ai_sign = true;
+      this.show_illust_title = false;
       this.block_ai_illust = false;
       this.show_H = false;
       this.private_collecting = false

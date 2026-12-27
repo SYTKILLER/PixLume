@@ -12,9 +12,20 @@ import { toastUtil } from "../common/utils/ToastUtils";
 import { appSettings } from "../common/entity/SettingsModel";
 import { networkModeManager } from "../common/utils/network/NetworkModeManager";
 import { directDownloader } from "../common/utils/network/DirectDownloader";
-import { ensureUgoiraFrames, clearUgoiraFrames, UgoiraFrames, UgoiraSize } from "../common/utils/UgoiraCache";
+import { ensureUgoiraFrames, ensureUgoiraZipPath, clearUgoiraFrames, UgoiraFrames, UgoiraSize } from "../common/utils/UgoiraCache";
+import { downloadNotifier } from "../common/utils/DownloadNotifier";
+import { _PixState } from "../entryability/AppState";
 
 const logger = createLogger('DownloadsViewModel')
+
+/** 批量插画入队结果 */
+export interface IllustBatchResult {
+  added: number;
+  skipped: number;
+}
+
+/** 批量小说下载结果 */
+export type NovelBatchResult = 'added' | 'skipped' | 'failed';
 
 /** 保存到系统相册的文件条目 */
 interface GallerySaveItem {
@@ -415,10 +426,139 @@ export class DownloadsViewModel {
     }
   }
 
+  /**
+   * 批量静默入队单个插画作品（全页 / 动图），跳过已下载项且不弹确认框
+   */
+  async addIllustBatchTask(context: common.Context, illustInfo: PixivIllust): Promise<IllustBatchResult> {
+    const result: IllustBatchResult = { added: 0, skipped: 0 };
+    if (!this.downloadDir) await this.initDownLoad(context);
+    if (illustInfo.type === 'ugoira') {
+      const existing = this.tasks.find(t => t.recordType === 'ugoira' && t.illust_id === illustInfo.id
+        && t.status !== request.agent.State.FAILED);
+      if (existing) {
+        result.skipped = 1;
+        return result;
+      }
+      await this.addUgoiraTask(context, illustInfo, true);
+      result.added = 1;
+      return result;
+    }
+
+    const urls: string[] = [];
+    if (illustInfo.meta_pages && illustInfo.meta_pages.length > 0) {
+      for (const page of illustInfo.meta_pages) {
+        const u = page.image_urls?.original || page.image_urls?.large || page.image_urls?.medium;
+        if (u) urls.push(u);
+      }
+    } else {
+      const u = illustInfo.meta_single_page?.original_image_url || illustInfo.image_urls?.large || illustInfo.image_urls?.medium;
+      if (u) urls.push(u);
+    }
+
+    const db = getDownloadRecordTable(context);
+    for (const url of urls) {
+      const existing = this.tasks.find(t => t.url === url && t.status !== request.agent.State.FAILED);
+      if (existing) {
+        result.skipped++;
+        continue;
+      }
+      const fileName = this._generateSafeFileName(illustInfo, url);
+      const filePath = `${this.downloadDir}/${fileName}`;
+      try {
+        if (networkModeManager.isDirectModeForHost(this.hostOf(url))) {
+          await this.addDirectIllustTask(db, illustInfo, url, filePath, true);
+        } else {
+          const task = await request.agent.create(context, this.getTaskConfig(url, fileName, filePath));
+          const record = new DownloadRecordInfo();
+          record.task_id = task.tid;
+          record.illust_id = illustInfo.id;
+          record.title = illustInfo.title;
+          record.artistName = illustInfo.user?.name;
+          record.artist_avatar = illustInfo.user?.profile_image_urls?.medium;
+          record.thumbnail = illustInfo.image_urls?.medium || illustInfo.image_urls?.large;
+          record.filePath = filePath;
+          record.url = url;
+          record.status = request.agent.State.INITIALIZED;
+          record.create_time = Date.now();
+          await db.insert(record);
+          this.tasks.unshift(record);
+          await this.attachTask(task);
+          await this.TryRunTask(task);
+        }
+        result.added++;
+      } catch (e) {
+        logger.error(`addIllustBatchTask failed for ${illustInfo.id}: ${getErrMsg(e)}`);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * 批量静默保存单篇小说 TXT（跳过已保存记录）
+   */
+  async addNovelBatchTask(context: common.Context, novel: PixivNovel): Promise<NovelBatchResult> {
+    if (!this.downloadDir) await this.initDownLoad(context);
+    const existing = this.tasks.find(t => t.recordType === 'novel' && t.illust_id === novel.id);
+    if (existing) {
+      return 'skipped';
+    }
+    try {
+      const html = await pixiv.webviewNovelHtml(novel.id);
+      const text = this.extractPlainNovelText(html || '');
+      if (!text) {
+        return 'failed';
+      }
+      await this.addNovelTask(context, novel, text, true);
+      return 'added';
+    } catch (e) {
+      logger.error(`addNovelBatchTask failed for ${novel.id}: ${getErrMsg(e)}`);
+      return 'failed';
+    }
+  }
+
+  /** 从 webviewNovelHtml 提取纯文本正文（批量小说下载用） */
+  private extractPlainNovelText(html: string): string {
+    if (!html) return '';
+    try {
+      const match = html.match(/"text"\s*:\s*"([\s\S]*?)"\s*[,}]/);
+      if (match && match[1]) {
+        const textHtml = JSON.parse(`"${match[1]}"`) as string;
+        return textHtml
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<p>/gi, '\n')
+          .replace(/<\/p>/gi, '')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&')
+          .trim();
+      }
+    } catch (e) {
+      logger.warn(`extractPlainNovelText JSON fallback: ${getErrMsg(e)}`);
+    }
+    return html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<p>/gi, '\n')
+      .replace(/<\/p>/gi, '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+      .trim();
+  }
+
   /** 直连引擎入队：建记录、入列表，交给派发器按并发上限启动 */
-  private async addDirectIllustTask(db: DownloadRecordTable, illustInfo: PixivIllust, url: string, filePath: string) {
+  private async addDirectIllustTask(
+    db: DownloadRecordTable,
+    illustInfo: PixivIllust,
+    url: string,
+    filePath: string,
+    silent: boolean = false
+  ) {
     const record = new DownloadRecordInfo();
-    record.task_id = `direct_${illustInfo.id}_${Date.now()}`;
+    record.task_id = `direct_${illustInfo.id}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     record.illust_id = illustInfo.id;
     record.title = illustInfo.title;
     record.artistName = illustInfo.user?.name ?? '';
@@ -431,7 +571,9 @@ export class DownloadsViewModel {
     record.create_time = Date.now();
     await db.insert(record);
     this.tasks.unshift(record);
-    toastUtil.showToast({ message: $r('app.string.download_now', illustInfo.title) });
+    if (!silent) {
+      toastUtil.showToast({ message: $r('app.string.download_now', illustInfo.title) });
+    }
     this.dispatchDirectTask(record);
   }
 
@@ -456,13 +598,33 @@ export class DownloadsViewModel {
 
   private startDirectTask(record: DownloadRecordInfo) {
     const db = this.context ? getDownloadRecordTable(this.context) : null;
+    const uiCtx = _PixState.Context;
+    const fileName = record.filePath.substring(record.filePath.lastIndexOf('/') + 1) || record.title || 'image';
     record.status = request.agent.State.RUNNING;
     record.progress = 0;
     this.activeDirectTaskIds.add(record.task_id);
     db?.updateStatus(record.task_id, request.agent.State.RUNNING);
-    directDownloader.download(record.url, record.filePath, (percent: number) => {
-      record.progress = percent;
-    }).then(async (ok: boolean) => {
+    if (uiCtx) {
+      downloadNotifier.reset(record.task_id);
+      downloadNotifier.notifyProgress(uiCtx, record.task_id, fileName, 0, 0, 0);
+    }
+    directDownloader.download(
+      record.url,
+      record.filePath,
+      (percent: number, transferredSize?: number, totalSize?: number) => {
+        record.progress = percent;
+        if (uiCtx) {
+          downloadNotifier.notifyProgress(
+            uiCtx,
+            record.task_id,
+            fileName,
+            transferredSize ?? 0,
+            totalSize ?? 0,
+            percent
+          );
+        }
+      }
+    ).then(async (ok: boolean) => {
       if (ok) {
         record.status = request.agent.State.COMPLETED;
         record.progress = 100;
@@ -471,11 +633,17 @@ export class DownloadsViewModel {
         record.status = request.agent.State.FAILED;
         await db?.updateStatus(record.task_id, request.agent.State.FAILED);
       }
+      if (uiCtx) {
+        downloadNotifier.notifyFinished(uiCtx, record.task_id, fileName, ok);
+      }
       // 与系统下载器一致：作品全部页结束后统一触发相册批量保存
       await this.trySaveIllustGroup(record.illust_id);
     }).catch(async () => {
       record.status = request.agent.State.FAILED;
       await db?.updateStatus(record.task_id, request.agent.State.FAILED);
+      if (uiCtx) {
+        downloadNotifier.notifyFinished(uiCtx, record.task_id, fileName, false);
+      }
       await this.trySaveIllustGroup(record.illust_id);
     }).finally(() => {
       this.activeDirectTaskIds.delete(record.task_id);
@@ -495,7 +663,7 @@ export class DownloadsViewModel {
    * 完成后随作品组自动保存到相册。动图无单一原图 URL，不走 request.agent，
    * 全程 RCP 管线（直连模式由 DirectDownloader 注入 DNS 规则）。
    */
-  async addUgoiraTask(context: common.Context, illustInfo: PixivIllust) {
+  async addUgoiraTask(context: common.Context, illustInfo: PixivIllust, silent: boolean = false) {
     const existing = this.tasks.find(t => t.recordType === 'ugoira' && t.illust_id === illustInfo.id);
     if (existing) {
       const activeStates = [
@@ -506,11 +674,15 @@ export class DownloadsViewModel {
         request.agent.State.PAUSED
       ];
       if (activeStates.includes(existing.status)) {
-        toastUtil.showToast({ message: `「${illustInfo.title}」已在下载列表中` });
+        if (!silent) {
+          toastUtil.showToast({ message: `「${illustInfo.title}」已在下载列表中` });
+        }
         return;
       }
       if (existing.status === request.agent.State.COMPLETED) {
-        toastUtil.showToast({ message: `「${illustInfo.title}」已下载过，可在下载管理中重新保存` });
+        if (!silent) {
+          toastUtil.showToast({ message: `「${illustInfo.title}」已下载过，可在下载管理中重新保存` });
+        }
         return;
       }
       // 失败任务直接重新入队
@@ -536,8 +708,60 @@ export class DownloadsViewModel {
     record.create_time = Date.now();
     await db.insert(record);
     this.tasks.unshift(record);
-    toastUtil.showToast({ message: $r('app.string.download_now', illustInfo.title) });
+    if (!silent) {
+      toastUtil.showToast({ message: $r('app.string.download_now', illustInfo.title) });
+    }
     this.dispatchUgoiraTask(record);
+  }
+
+  /**
+   * 导出动图原始帧 ZIP 包（无损原始帧），通过系统下载目录写出到公共 Download/包名/ 目录
+   */
+  async exportUgoiraZip(context: common.Context, illustInfo: PixivIllust): Promise<void> {
+    if (!this.downloadDir) await this.initDownLoad(context);
+    toastUtil.showToast({ message: $r('app.string.ugoira_export_zip_start') });
+    let targetPath = '';
+    try {
+      const meta = await pixiv.getUgoiraMetadata(illustInfo.id);
+      if (!meta?.zip_urls?.medium) {
+        toastUtil.showToast({ message: $r('app.string.ugoira_export_zip_failed') });
+        return;
+      }
+      let zipPath = '';
+      try {
+        zipPath = await ensureUgoiraZipPath(context, illustInfo.id, meta, '1920x1080');
+      } catch (e) {
+        logger.warn(`exportUgoiraZip 1080 failed, fallback 600: ${getErrMsg(e)}`);
+        zipPath = await ensureUgoiraZipPath(context, illustInfo.id, meta, '600x600');
+      }
+      const fileName = this._generateSafeFileName(illustInfo, '', 'zip');
+      const documentSaveOptions = new picker.DocumentSaveOptions();
+      documentSaveOptions.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+      const documentViewPicker = new picker.DocumentViewPicker(context);
+      const saveResult: Array<string> = await documentViewPicker.save(documentSaveOptions);
+      if (!saveResult || saveResult.length === 0) {
+        return;
+      }
+      targetPath = new fileUri.FileUri(`${saveResult[0]}/${fileName}`).path;
+      fs.copyFileSync(zipPath, targetPath);
+      toastUtil.showToast({ message: $r('app.string.ugoira_export_zip_success', fileName) });
+    } catch (e) {
+      let savedAnyway = false;
+      if (targetPath !== '') {
+        try {
+          savedAnyway = fs.statSync(targetPath).size > 0;
+        } catch (err) {
+          savedAnyway = false;
+        }
+      }
+      if (savedAnyway) {
+        const fileName = targetPath.substring(targetPath.lastIndexOf('/') + 1);
+        toastUtil.showToast({ message: $r('app.string.ugoira_export_zip_success', fileName) });
+        return;
+      }
+      logger.error(`exportUgoiraZip failed: ${getErrMsg(e)}`);
+      toastUtil.showToast({ message: $r('app.string.ugoira_export_zip_failed') });
+    }
   }
 
   /** 动图转码任务入队：并发上限与直连/系统任务统一计数 */
@@ -565,20 +789,36 @@ export class DownloadsViewModel {
 
   private runUgoiraPipeline(record: DownloadRecordInfo) {
     const db = this.context ? getDownloadRecordTable(this.context) : null;
+    const uiCtx = _PixState.Context;
+    const fileName = record.filePath.substring(record.filePath.lastIndexOf('/') + 1) || record.title || 'ugoira.gif';
     record.status = request.agent.State.RUNNING;
     record.progress = 0;
     this.activeUgoiraTaskIds.add(record.task_id);
     db?.updateStatus(record.task_id, request.agent.State.RUNNING);
-    this.executeUgoiraPipeline(record).then(async () => {
+    if (uiCtx) {
+      downloadNotifier.reset(record.task_id);
+      downloadNotifier.notifyProgress(uiCtx, record.task_id, fileName, 0, 0, 0);
+    }
+    this.executeUgoiraPipeline(record, (progress: number) => {
+      if (uiCtx) {
+        downloadNotifier.notifyProgress(uiCtx, record.task_id, fileName, 0, 0, progress);
+      }
+    }).then(async () => {
       record.status = request.agent.State.COMPLETED;
       record.progress = 100;
       await db?.updateStatus(record.task_id, request.agent.State.COMPLETED);
+      if (uiCtx) {
+        downloadNotifier.notifyFinished(uiCtx, record.task_id, fileName, true);
+      }
       // 与图片一致：作品组全部到终态后统一触发相册保存（ugoira 记录天然在分组过滤内）
       await this.trySaveIllustGroup(record.illust_id);
     }).catch(async (e: Object) => {
       logger.error(`ugoira pipeline failed: ${getErrMsg(e)}`);
       record.status = request.agent.State.FAILED;
       await db?.updateStatus(record.task_id, request.agent.State.FAILED);
+      if (uiCtx) {
+        downloadNotifier.notifyFinished(uiCtx, record.task_id, fileName, false);
+      }
       await this.trySaveIllustGroup(record.illust_id);
     }).finally(() => {
       this.activeUgoiraTaskIds.delete(record.task_id);
@@ -591,11 +831,12 @@ export class DownloadsViewModel {
    * 预算自适应缩放，防大帧数撑爆内存）→ ImagePacker 序列编码 GIF 落盘。
    * 进度：下载 5~60%，解码 60~90%，编码 90~100%。
    */
-  private async executeUgoiraPipeline(record: DownloadRecordInfo): Promise<void> {
+  private async executeUgoiraPipeline(record: DownloadRecordInfo, onNotify?: (progress: number) => void): Promise<void> {
     if (!this.context) throw new Error('context not ready');
     const illustId = record.illust_id;
 
     record.progress = 2;
+    onNotify?.(2);
     const meta = await pixiv.getUgoiraMetadata(illustId);
     if (!meta?.zip_urls?.medium || !meta.frames || meta.frames.length === 0) {
       throw new Error('ugoira metadata incomplete');
@@ -603,6 +844,7 @@ export class DownloadsViewModel {
 
     const onProgress = (percent: number) => {
       record.progress = 5 + Math.floor(percent * 0.55);
+      onNotify?.(record.progress);
     };
     let usedSize: UgoiraSize = '1920x1080';
     let frames: UgoiraFrames;
@@ -672,7 +914,7 @@ export class DownloadsViewModel {
    * 添加小说 TXT 记录：正文写入沙箱并登记到下载列表，然后通过系统下载目录接口导出。
    * 小说内容由接口生成而非 URL 下载，因此不走 request.agent，直接以已完成状态入库。
    */
-  async addNovelTask(context: common.Context, novel: PixivNovel, text: string) {
+  async addNovelTask(context: common.Context, novel: PixivNovel, text: string, silent: boolean = false) {
     if (!this.downloadDir) await this.initDownLoad(context);
     const db = getDownloadRecordTable(context);
     const novelDir = `${context.filesDir}/Pixiv/Novels`;
@@ -709,18 +951,22 @@ export class DownloadsViewModel {
         record.progress = 100;
         await db.update(record);
       }
-      await this.saveNovelToDevice(record);
+      await this.saveNovelToDevice(record, silent);
     } catch (e) {
       logger.error("Add Novel Task Error", e);
-      toastUtil.showToast({ message: '保存失败' });
+      if (!silent) {
+        toastUtil.showToast({ message: '保存失败' });
+      }
     }
   }
 
   /** 通过系统下载目录（DOWNLOAD 模式）将小说 TXT 导出到公共 Download/包名/ 目录 */
-  async saveNovelToDevice(record: DownloadRecordInfo) {
+  async saveNovelToDevice(record: DownloadRecordInfo, silent: boolean = false) {
     if (!this.context) return;
     if (!this.isFileInSandbox(record.filePath)) {
-      toastUtil.showToast({ message: "文件不存在或已保存" });
+      if (!silent) {
+        toastUtil.showToast({ message: "文件不存在或已保存" });
+      }
       return;
     }
     const fileName = record.filePath.substring(record.filePath.lastIndexOf('/') + 1);
@@ -740,7 +986,9 @@ export class DownloadsViewModel {
       fs.copyFileSync(record.filePath, targetPath);
       // 导出成功后清理沙箱文件，与图片保存流程保持一致
       await this.deleteFile(record.filePath);
-      toastUtil.showToast({ message: `已保存「${record.title || '未命名小说'}」到下载目录` });
+      if (!silent) {
+        toastUtil.showToast({ message: `已保存「${record.title || '未命名小说'}」到下载目录` });
+      }
       this.refreshDisplayList();
     } catch (e) {
       // 真机出现过误报：内容已完整写入 Download/包名/ 后，copyFileSync 仍抛 13900001
@@ -756,12 +1004,16 @@ export class DownloadsViewModel {
       if (savedAnyway) {
         logger.warn("saveNovelToDevice: copyFileSync 抛错但目标文件已写入，按成功处理");
         await this.deleteFile(record.filePath);
-        toastUtil.showToast({ message: `已保存「${record.title || '未命名小说'}」到下载目录` });
+        if (!silent) {
+          toastUtil.showToast({ message: `已保存「${record.title || '未命名小说'}」到下载目录` });
+        }
         this.refreshDisplayList();
         return;
       }
       logger.error(`saveNovelToDevice failed, code: ${e.code}, message: ${e.message}`);
-      toastUtil.showToast({ message: '保存到下载目录失败' });
+      if (!silent) {
+        toastUtil.showToast({ message: '保存到下载目录失败' });
+      }
     }
   }
 

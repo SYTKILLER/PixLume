@@ -25,6 +25,8 @@ import { toastUtil } from "../common/utils/ToastUtils";
 import { tagCollectionVM } from "../viewmodel/TagCollectionVM";
 import { isAIIllust } from "../common/utils/IllustUtils";
 import { EmptyStateView } from "../components/CommonWidgets";
+import { BookmarkSheet, BookmarkResult } from "../components/BookmarkSheet";
+import { ErrorStateView } from "../components/ErrorStateView";
 import { SymbolGlyphModifier } from "@kit.ArkUI";
 import { ShareUtil } from "../common/utils/ShareUtil";
 
@@ -310,6 +312,7 @@ struct IllustDetailContent {
 
   @Local currentImageIndex: number = 0
   @Local showCommentPanel: boolean = false
+  @Local showBookmarkSheet: boolean = false
   @Local iDV: IllustDetailViewModel = new IllustDetailViewModel()
   // 标签长按菜单（isShow 由各胶囊按 menuTagName 匹配，避免多个菜单同时弹出）
   @Local showTagMenu: boolean = false
@@ -400,20 +403,13 @@ struct IllustDetailContent {
       .height('100%')
       .justifyContent(FlexAlign.Center)
     } else {
-      Column() {
-        EmptyStateView({
-          icon: $r('sys.symbol.exclamationmark_triangle'),
-          message: '作品加载失败，请检查网络后重试',
-          actionText: '重试',
-          onAction: () => {
-            this.iDV.loadIllustDetail(this.illustId)
-            this.iDV.loadRelated(this.illustId)
-          }
-        })
-      }
-      .width('100%')
-      .height('100%')
-      .justifyContent(FlexAlign.Center)
+      ErrorStateView({
+        message: '作品加载失败，请检查网络后重试',
+        onRetry: () => {
+          this.iDV.loadIllustDetail(this.illustId)
+          this.iDV.loadRelated(this.illustId)
+        }
+      })
     }
   }
 
@@ -438,11 +434,35 @@ struct IllustDetailContent {
           } else if (this.iDV.isUgoira) {
             // 动图：播放器替代静态图片列表（ugoira 恒为单图，不进全屏查看器）
             ListItem() {
-              UgoiraPlayer({
-                illustId: this.illustId,
-                previewUrl: this.iDV.detailImageUrls[0] || this.iDV.imageList[0]?.medium || '',
-                frameRatio: this.ugoiraAspectRatio()
-              })
+              Column({ space: 8 }) {
+                UgoiraPlayer({
+                  illustId: this.illustId,
+                  previewUrl: this.iDV.detailImageUrls[0] || this.iDV.imageList[0]?.medium || '',
+                  frameRatio: this.ugoiraAspectRatio()
+                })
+                Row({ space: 8 }) {
+                  Button() {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.archivebox'))
+                        .fontSize(15)
+                        .fontColor([PixState.currentThemeColor])
+                      Text($r('app.string.ugoira_export_zip'))
+                        .fontSize(13)
+                        .fontColor(PixState.currentThemeColor)
+                    }
+                  }
+                  .height(34)
+                  .padding({ left: 14, right: 14 })
+                  .borderRadius(17)
+                  .backgroundColor($r('app.color.brand_weak'))
+                  .onClick(() => {
+                    this.iDV.exportUgoiraZip();
+                  })
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.End)
+              }
+              .width('100%')
             }
           } else {
             ForEach(this.iDV.imageList, (illust: PixivImage, index: number) => {
@@ -492,6 +512,10 @@ struct IllustDetailContent {
         onWillAppear: () => {},
         onWillDisappear: () => {
         }
+      })
+      .bindSheet(this.showBookmarkSheet!!, this.BookmarkSheetBuilder(), {
+        height: SheetSize.FIT_CONTENT,
+        dragBar: true
       })
       this.FloatingControlButton()
 
@@ -563,12 +587,20 @@ struct IllustDetailContent {
           this.iDV.bookmarkOrCancel(true)
         }
       })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 400 })
+          .onAction(() => {
+            if (this.iDV.isUgoira) {
+              this.iDV.exportUgoiraZip();
+            }
+          })
+      )
       // 分隔线
       Divider()
         .strokeWidth(0.5)
         .width(28)
         .color('#33FFFFFF')
-      // 收藏按钮
+      // 收藏按钮（短按一键收藏/取消，长按弹出公开/私密与标签弹层）
       Row() {
         SymbolGlyph(this.iDV.isBookmarked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
           .fontSize(27).fontColor([this.iDV.isBookmarked ? PixState.currentThemeColor : Color.White])
@@ -581,6 +613,12 @@ struct IllustDetailContent {
       .onClick(() => {
         this.iDV.bookmarkOrCancel()
       })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 400 })
+          .onAction(() => {
+            this.showBookmarkSheet = true;
+          })
+      )
     }
     .alignItems(HorizontalAlign.Center)
     .padding({ top: 4, bottom: 4 })
@@ -759,6 +797,22 @@ struct IllustDetailContent {
       targetId: this.illustId,
       onClose: () => {
         this.showCommentPanel = false
+      }
+    })
+  }
+
+  @Builder
+  BookmarkSheetBuilder() {
+    BookmarkSheet({
+      workTitle: this.iDV.detailData?.title || '',
+      tagCandidates: (this.iDV.detailData?.tags || []).map((t: PixivTag) => t.name),
+      defaultPrivate: appSettings.private_collecting,
+      onConfirm: (result: BookmarkResult) => {
+        this.showBookmarkSheet = false;
+        this.iDV.bookmarkWithOptions(result.restrict, result.tags);
+      },
+      onCancel: () => {
+        this.showBookmarkSheet = false;
       }
     })
   }

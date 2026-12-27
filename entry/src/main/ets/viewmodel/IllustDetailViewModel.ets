@@ -329,11 +329,55 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
   }
 
   /**
+   * 高级收藏（支持单次指定公开/私密与收藏标签，已收藏时亦可更新隐私和标签）
+   */
+  async bookmarkWithOptions(restrict: 'public' | 'private', tags: string[]) {
+    if (!this.detailData) return;
+    const illust_id = this.detailData.id;
+    try {
+      await pixiv.addBookmark(illust_id, restrict, tags);
+      this.detailData.is_bookmarked = true;
+      this.isBookmarked = true;
+      bookmarkState.setBookmarked(illust_id, true);
+      toastUtil.showToast({ message: $r('app.string.bookmarked', this.detailData.title) });
+      if (appSettings.follow_after_collecting && !this.detailData.user.is_followed) {
+        try {
+          await pixiv.followUser(this.detailData.user.id, restrict);
+          this.followLocalDirty = true;
+          this.detailData.user.is_followed = true;
+          this.isFollow = true;
+          this.isFollowPrivate = restrict === 'private';
+        } catch (followErr) {
+          logger.error(`自动关注失败: ${JSON.stringify(followErr)}`);
+        }
+      }
+      if (appSettings.download_after_collecting) {
+        if (this.isUgoira) {
+          this.downloadUgoira();
+        } else {
+          this.downloadAllImages();
+        }
+      }
+    } catch (e) {
+      logger.error(`!!! 高级收藏操作失败: ${JSON.stringify(e)}`);
+      toastUtil.showToast({ message: "收藏失败" });
+    }
+  }
+
+  /**
    * 下载动图作品：转码为 GIF 后进入下载队列（随作品组自动保存到相册）
    */
   async downloadUgoira() {
     if (!this.detailData) return;
     await downloaderVM.addUgoiraTask(_PixState.Context, this.detailData);
+  }
+
+  /**
+   * 导出动图原始帧 ZIP 包（无损原始帧）
+   */
+  async exportUgoiraZip() {
+    if (!this.detailData) return;
+    await downloaderVM.exportUgoiraZip(_PixState.Context, this.detailData);
   }
 
   /**

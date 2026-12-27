@@ -17,6 +17,8 @@ import { toastUtil } from '../common/utils/ToastUtils';
 import { UISettings, appSettings } from '../common/entity/SettingsModel';
 import { tagCollectionVM } from '../viewmodel/TagCollectionVM';
 import { EmptyStateView } from '../components/CommonWidgets';
+import { BookmarkSheet, BookmarkResult } from '../components/BookmarkSheet';
+import { ErrorStateView } from '../components/ErrorStateView';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { hdsEffect } from '@kit.UIDesignKit';
 
@@ -35,6 +37,7 @@ struct NovelDetail {
   @Local isReadingMode: boolean = false;
   @Local showReadingSettings: boolean = false;
   @Local showCommentPanel: boolean = false;
+  @Local showBookmarkSheet: boolean = false;
   @Local showReadingBars: boolean = true;
   // 标签长按菜单（isShow 由各胶囊按 menuTagName 匹配，避免多个菜单同时弹出）
   @Local showTagMenu: boolean = false;
@@ -84,9 +87,29 @@ struct NovelDetail {
         })
     }
     .width('100%').height('100%')
-    .bindSheet(this.showCommentPanel!!, this.CommentPanelBuilder(), {
-      height: '70%',
-      dragBar: true
+      .bindSheet(this.showCommentPanel!!, this.CommentPanelBuilder(), {
+        height: '70%',
+        dragBar: true
+      })
+      .bindSheet(this.showBookmarkSheet!!, this.BookmarkSheetBuilder(), {
+        height: SheetSize.FIT_CONTENT,
+        dragBar: true
+      })
+  }
+
+  @Builder
+  BookmarkSheetBuilder() {
+    BookmarkSheet({
+      workTitle: this.vm?.novelInfo?.title || '',
+      tagCandidates: (this.vm?.novelInfo?.tags || []).map((t: PixivTag) => t.name),
+      defaultPrivate: appSettings.private_collecting,
+      onConfirm: (result: BookmarkResult) => {
+        this.showBookmarkSheet = false;
+        this.vm?.bookmarkWithOptions(result.restrict, result.tags);
+      },
+      onCancel: () => {
+        this.showBookmarkSheet = false;
+      }
     })
   }
 
@@ -544,6 +567,12 @@ struct NovelDetail {
       .onClick(() => {
         this.vm!.toggleBookmark()
       })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 400 })
+          .onAction(() => {
+            this.showBookmarkSheet = true;
+          })
+      )
     }
     .alignItems(HorizontalAlign.Center)
     .padding({ top: 4, bottom: 4 })
@@ -570,25 +599,16 @@ struct NovelDetail {
       } else if (this.vm!.novelText) {
         this.NativeReader()
       } else {
-        Column() {
-          SymbolGlyph($r('sys.symbol.exclamationmark_triangle'))
-            .fontSize(48)
-            .fontColor([$r('sys.color.font_tertiary')]);
-          Text($r('app.string.content_loading_failed'))
-            .fontSize(16)
-            .margin({ top: 12 })
-            .fontColor($r('sys.color.font_secondary'));
-          Button($r('app.string.retry'))
-            .margin({ top: 16 })
-            .onClick(() => {
-              if (this.vm) {
-                this.vm.hasTextLoaded = false;
-                this.vm.isTextLoading = true;
-                this.vm.fetchNovelContent();
-              }
-            })
-        }.width('100%').height('100%')
-        .justifyContent(FlexAlign.Center)
+        ErrorStateView({
+          message: $r('app.string.content_loading_failed'),
+          onRetry: () => {
+            if (this.vm) {
+              this.vm.hasTextLoaded = false;
+              this.vm.isTextLoading = true;
+              this.vm.fetchNovelContent();
+            }
+          }
+        })
       }
 
       if (this.showReadingBars) {

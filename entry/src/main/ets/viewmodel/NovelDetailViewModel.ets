@@ -247,6 +247,22 @@ export class NovelDetailViewModel {
     }
   }
 
+  /** 高级收藏：单次指定公开/私密与收藏标签 */
+  async bookmarkWithOptions(restrict: 'public' | 'private', tags: string[]) {
+    if (this.isBookmarkLoading) return;
+    this.isBookmarkLoading = true;
+    try {
+      await pixiv.addNovelBookmark(this.novelId, restrict, tags);
+      this.isBookmarked = true;
+      toastUtil.showToast({ message: $r('app.string.bookmarked', this.novelInfo?.title || '') });
+    } catch (e) {
+      logger.error('bookmarkWithOptions error:', e);
+      toastUtil.showToast({ message: '收藏失败' });
+    } finally {
+      this.isBookmarkLoading = false;
+    }
+  }
+
   /** 将小说正文保存为 txt：登记到下载列表后，经系统下载目录导出为公共文件 */
   async downloadNovel() {
     if (this.isDownloading) return;

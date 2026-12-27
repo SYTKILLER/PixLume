@@ -2,6 +2,7 @@ import { PixivNovel, PixivTag } from '../services/PixivTypes'
 import { PixivImageComponent } from './PixivImage'
 import { PixState } from '../entryability/AppState'
 import { NovelDetailParams } from '../common/entity/DetailEntity'
+import { batchSelect } from './BatchSelect'
 
 
 /**
@@ -15,8 +16,19 @@ export struct NovelListView {
   @Param nestedScroll: NestedScrollOptions | undefined = undefined
   /** 最小高度：内容较短时补齐视口剩余空间，避免外层列表滚动位置回钳（嵌套滚动场景） */
   @Param minHeight: number = 0
+  /** 是否支持长按进入批量选择模式 */
+  @Param enableBatchSelect: boolean = true
+  /** 批量选择条是否附加「取消收藏」按钮（收藏管理页使用） */
+  @Param batchWithUnfavorite: boolean = false
   @Event onItemClick: (novel: PixivNovel) => void
   @Event onReachEnd: () => void
+  @Event onBatchUnfavorited: () => void = () => {}
+
+  aboutToDisappear(): void {
+    if (batchSelect.active && batchSelect.kind === 'novel') {
+      batchSelect.cancel()
+    }
+  }
 
   build() {
     List({ space: 0 }) {
@@ -43,6 +55,17 @@ export struct NovelListView {
 
   @Builder NovelItem(novel: PixivNovel) {
     Row({ space: 12 }) {
+      // 批量选择态左侧复选图标
+      if (batchSelect.active && batchSelect.kind === 'novel') {
+        SymbolGlyph(batchSelect.selectedIds.has(novel.id)
+          ? $r('sys.symbol.checkmark_circle_fill')
+          : $r('sys.symbol.circle'))
+          .fontSize(22)
+          .fontColor([batchSelect.selectedIds.has(novel.id)
+            ? PixState.currentThemeColor
+            : $r('sys.color.font_tertiary')])
+      }
+
       // 左侧封面
       PixivImageComponent({
         imageUrl: novel.image_urls?.medium || '',
@@ -116,7 +139,15 @@ export struct NovelListView {
     }
     .width('100%')
     .padding({ top: 12, bottom: 12 })
+    .backgroundColor(batchSelect.active && batchSelect.kind === 'novel' && batchSelect.selectedIds.has(novel.id)
+      ? '#140096FA'
+      : Color.Transparent)
+    .borderRadius(8)
     .onClick(() => {
+      if (batchSelect.active && batchSelect.kind === 'novel') {
+        batchSelect.toggle(novel.id)
+        return
+      }
       const params: NovelDetailParams = {
         id: novel.id,
       };
@@ -124,6 +155,24 @@ export struct NovelListView {
       PixState.pageStack.pushPathByName('novel_detail', params, true);
       this.onItemClick(novel)
     })
+    .gesture(
+      LongPressGesture({ repeat: false, duration: 400 })
+        .onAction(() => {
+          if (!this.enableBatchSelect) return
+          if (batchSelect.active && batchSelect.kind === 'novel') {
+            batchSelect.toggle(novel.id)
+            return
+          }
+          batchSelect.activateNovel(
+            this.getUIContext(),
+            () => this.novelList,
+            novel.id,
+            this.batchWithUnfavorite
+              ? { withUnfavorite: true, onUnfavorited: () => this.onBatchUnfavorited() }
+              : undefined
+          )
+        })
+    )
   }
 
 }

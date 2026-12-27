@@ -24,7 +24,11 @@ export class DirectDownloader {
    * 下载文件到指定路径
    * @returns 是否成功（HTTP 2xx）
    */
-  async download(url: string, filePath: string, onProgress?: (percent: number) => void): Promise<boolean> {
+  async download(
+    url: string,
+    filePath: string,
+    onProgress?: (percent: number, transferredSize?: number, totalSize?: number) => void
+  ): Promise<boolean> {
     try {
       const request = new rcp.Request(url, 'GET');
       request.headers = DOWNLOAD_HEADERS;
@@ -34,7 +38,8 @@ export class DirectDownloader {
           httpEventsHandler: {
             onDownloadProgress: (totalSize: number, transferredSize: number) => {
               if (onProgress && totalSize > 0) {
-                onProgress(Math.min(100, Math.floor((transferredSize / totalSize) * 100)));
+                const percent = Math.min(100, Math.floor((transferredSize / totalSize) * 100));
+                onProgress(percent, transferredSize, totalSize);
               }
             }
           }

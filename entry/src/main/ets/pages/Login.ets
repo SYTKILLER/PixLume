@@ -49,68 +49,92 @@ export struct Login {
 
   @Builder
   Content() {
-    Column() {
-      // 图标（入场动效）
-      Image($r('app.media.app_icon_round'))
-        .height(106)
-        .margin({ bottom: 60 })
-        .scale({ x: this.iconEnter ? 1 : 0.6, y: this.iconEnter ? 1 : 0.6 })
-        .opacity(this.iconEnter ? 1 : 0)
-        .animation({ duration: 500, curve: curves.springMotion(0.42, 0.8) })
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        // 图标（入场动效）
+        Image($r('app.media.app_icon_round'))
+          .height(106)
+          .margin({ bottom: 60 })
+          .scale({ x: this.iconEnter ? 1 : 0.6, y: this.iconEnter ? 1 : 0.6 })
+          .opacity(this.iconEnter ? 1 : 0)
+          .animation({ duration: 500, curve: curves.springMotion(0.42, 0.8) })
 
-      // 登录 (跳转到 Web 登录页) —— 主 CTA
-      Button(PixState.isAddingAccount ? $r('app.string.add_an_account') : $r('app.string.login'))
-        .width('80%')
-        .height(50)
-        .fontSize(18)
-        .fontColor(Color.White)
-        .backgroundColor($r('app.color.brand'))
-        .margin({ bottom: 16 })
-        .onClick(() => {
-          // 跳转到 Web 登录页
-          this.pageStack.pushPathByName('web_login', null);
-        })
-
-      // 注册账号 (跳转到注册页) —— 次级描边按钮
-      if (!PixState.isAddingAccount) {
-        Button($r('app.string.register_account'))
+        // 登录 (跳转到 Web 登录页) —— 主 CTA
+        Button(PixState.isAddingAccount ? $r('app.string.add_an_account') : $r('app.string.login'))
           .width('80%')
           .height(50)
           .fontSize(18)
-          .fontColor($r('app.color.brand'))
-          .backgroundColor(Color.Transparent)
-          .border({ width: 1, color: $r('app.color.brand') })
+          .fontColor(Color.White)
+          .backgroundColor($r('app.color.brand'))
           .margin({ bottom: 16 })
           .onClick(() => {
-            this.pageStack.pushPathByName('register', null);
+            // 跳转到 Web 登录页
+            this.pageStack.pushPathByName('web_login', null);
           })
+
+        // 注册账号 (跳转到注册页) —— 次级描边按钮
+        if (!PixState.isAddingAccount) {
+          Button($r('app.string.register_account'))
+            .width('80%')
+            .height(50)
+            .fontSize(18)
+            .fontColor($r('app.color.brand'))
+            .backgroundColor(Color.Transparent)
+            .border({ width: 1, color: $r('app.color.brand') })
+            .margin({ bottom: 16 })
+            .onClick(() => {
+              this.pageStack.pushPathByName('register', null);
+            })
+        }
+
+        // Token 登录 (跳转到 Token 输入页) —— 文字按钮
+        Button($r('app.string.token_login'))
+          .width('80%')
+          .height(44)
+          .fontSize(15)
+          .backgroundColor(Color.Transparent)
+          .fontColor($r('sys.color.font_secondary'))
+          .onClick(() => {
+            // 跳转到 Token 登录页
+            this.pageStack.pushPathByName('token_login', null);
+          })
+
+        // 底部版本号
+        Text(`v${_PixState.appVersion}`)
+          .fontSize(12)
+          .fontColor($r('sys.color.font_tertiary'))
+          .margin({ top: 40 })
       }
+      .width('100%')
+      .height('100%')
+      .padding({ top: PixState.topRectHeight, bottom: PixState.bottomRectHeight })
+      .justifyContent(FlexAlign.Center)
+      .linearGradient({
+        angle: 180,
+        colors: [[$r('app.color.brand_weak'), 0], ['#00000000', 0.45]]
+      })
 
-      // Token 登录 (跳转到 Token 输入页) —— 文字按钮
-      Button($r('app.string.token_login'))
-        .width('80%')
-        .height(44)
-        .fontSize(15)
-        .backgroundColor(Color.Transparent)
-        .fontColor($r('sys.color.font_secondary'))
+      // 右上角设置入口：登录前即可切换直连/网络等设置
+      if (!PixState.isAddingAccount) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.gearshape'))
+            .fontSize(20)
+            .fontColor([$r('sys.color.font_primary')])
+          Text($r('app.string.settings'))
+            .fontSize(14)
+            .fontColor($r('sys.color.font_primary'))
+        }
+        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+        .borderRadius(20)
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .margin({ top: PixState.topRectHeight + 12, right: 16 })
         .onClick(() => {
-          // 跳转到 Token 登录页
-          this.pageStack.pushPathByName('token_login', null);
+          this.pageStack.pushPathByName('user_settings', null);
         })
-
-      // 底部版本号
-      Text(`v${_PixState.appVersion}`)
-        .fontSize(12)
-        .fontColor($r('sys.color.font_tertiary'))
-        .margin({ top: 40 })
+      }
     }
-    .padding({ top: PixState.topRectHeight, bottom: PixState.bottomRectHeight })
-    .justifyContent(FlexAlign.Center)
+    .width('100%')
     .layoutWeight(1)
-    .linearGradient({
-      angle: 180,
-      colors: [[$r('app.color.brand_weak'), 0], ['#00000000', 0.45]]
-    })
   }
 
 }

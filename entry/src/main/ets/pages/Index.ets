@@ -3,6 +3,7 @@ import { TabBarPosition,
   TabBarWidth,
   WindowTabBarWidth } from '../common/utils/breakpoint/BreakPoint';
 import { SymbolGlyphModifier, curves, window } from '@kit.ArkUI';
+import { KeyCode } from '@kit.InputKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
@@ -136,6 +137,15 @@ struct Index {
       .hideTitleBar(true)
       .mode(NavigationMode.Stack)
       .transition(TransitionEffect.OPACITY)
+      .focusable(true)
+      .onKeyEvent((event: KeyEvent) => {
+        // PC / 键盘 ESC 返回上一页
+        if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+          if (PixState.pageStack.size() > 0) {
+            PixState.pageStack.pop(true);
+          }
+        }
+      })
     }
     // 未登录显示登录页
     else {

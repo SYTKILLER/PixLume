@@ -1095,6 +1095,70 @@
     {
       "name": "widget_refresh_failed",
       "value": "刷新失败，点击重试"
+    },
+    {
+      "name": "add",
+      "value": "添加"
+    },
+    {
+      "name": "confirm",
+      "value": "确定"
+    },
+    {
+      "name": "copy",
+      "value": "复制"
+    },
+    {
+      "name": "settings",
+      "value": "设置"
+    },
+    {
+      "name": "bookmark_advanced_title",
+      "value": "高级收藏"
+    },
+    {
+      "name": "bookmark_tag_hint",
+      "value": "选择或添加收藏标签"
+    },
+    {
+      "name": "bookmark_tag_input_placeholder",
+      "value": "输入自定义标签"
+    },
+    {
+      "name": "ugoira_export_zip",
+      "value": "导出原始帧 ZIP"
+    },
+    {
+      "name": "ugoira_export_zip_start",
+      "value": "正在准备原始帧 ZIP..."
+    },
+    {
+      "name": "ugoira_export_zip_success",
+      "value": "已导出原始帧包：%s"
+    },
+    {
+      "name": "ugoira_export_zip_failed",
+      "value": "导出原始帧 ZIP 失败"
+    },
+    {
+      "name": "token_input_placeholder",
+      "value": "请输入 Refresh Token"
+    },
+    {
+      "name": "token_login_button",
+      "value": "使用 Token 登录"
+    },
+    {
+      "name": "token_get_guide",
+      "value": "如何获取 Refresh Token"
+    },
+    {
+      "name": "copied_to_clipboard",
+      "value": "已复制到剪贴板"
+    },
+    {
+      "name": "show_illust_title",
+      "value": "瀑布流显示卡片标题与快捷收藏"
     }
   ]
 }

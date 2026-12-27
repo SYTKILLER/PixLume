@@ -182,6 +182,44 @@ export async function ensureUgoiraFrames(context: common.Context, illustId: numb
   return frames
 }
 
+/**
+ * 确保动图原始帧 ZIP 包在沙箱缓存就绪并返回文件路径（用于无损 ZIP 导出）。
+ * 若缓存已存在直接复用，不再重复下载。
+ */
+export async function ensureUgoiraZipPath(
+  context: common.Context,
+  illustId: number,
+  meta: UgoiraMetadata,
+  size: UgoiraSize,
+  onProgress?: (percent: number) => void
+): Promise<string> {
+  if (!meta.zip_urls?.medium) {
+    throw new Error('ugoira metadata incomplete');
+  }
+  const root = cacheRootOf(context, illustId);
+  if (!fs.accessSync(root)) {
+    fs.mkdirSync(root, true);
+  }
+  const zipPath = zipPathOf(context, illustId, size);
+  if (fs.accessSync(zipPath)) {
+    try {
+      if (fs.statSync(zipPath).size > 0) {
+        onProgress?.(100);
+        return zipPath;
+      }
+    } catch (e) { /* re-download */ }
+  }
+  const url = zipUrlForSize(meta.zip_urls.medium, size);
+  logger.info(`download ugoira zip for export: ${url}`);
+  const ok = await directDownloader.download(url, zipPath, (percent: number) => onProgress?.(percent));
+  if (!ok) {
+    await deleteFileIfExists(zipPath);
+    throw new Error(`ugoira zip download failed: ${url}`);
+  }
+  onProgress?.(100);
+  return zipPath;
+}
+
 /** 清理指定尺寸的转码缓存（zip + 帧目录），meta.json 保留 */
 export async function clearUgoiraFrames(context: common.Context, illustId: number, size: UgoiraSize): Promise<void> {
   removeDirRecursive(framesDirOf(context, illustId, size))
