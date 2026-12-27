@@ -114,6 +114,25 @@ export class HistoryViewModel implements IIllustSwiperProvider {
     }
   }
 
+  /** 保存小说阅读进度与精确分页坐标 */
+  async updateNovelProgress(novelId: number, progress: number, pos: string): Promise<void> {
+    try {
+      await this.getNovelDB().updateReadingProgress(novelId, progress, pos);
+    } catch (e) {
+      logger.warn('updateNovelProgress Error', e);
+    }
+  }
+
+  /** 查询小说已保存的阅读进度 */
+  async getNovelProgress(novelId: number): Promise<NovelHistoryInfo | null> {
+    try {
+      return await this.getNovelDB().getByNovelId(novelId);
+    } catch (e) {
+      logger.warn('getNovelProgress Error', e);
+      return null;
+    }
+  }
+
 
   /** 搜索历史记录 */
   setKeyword(kw: string) {

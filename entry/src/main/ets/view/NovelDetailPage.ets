@@ -1,15 +1,22 @@
+import { display, LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
+import { hdsEffect } from '@kit.UIDesignKit';
 import { SearchingPageParams } from '../viewmodel/SearchViewModel';
-import { LengthMetrics, curves } from '@kit.ArkUI';
-import webview from '@ohos.web.webview';
 import { NovelDetailViewModel } from '../viewmodel/NovelDetailViewModel';
 import { PixivImageComponent } from '../components/PixivImage';
-import { PixState } from '../entryability/AppState';
+import { PixState, _PixState } from '../entryability/AppState';
 import { PixivTag } from '../services/PixivTypes';
 import { NaviContainer } from '../components/NaviContainer';
 import { CommentPanel } from './CommentPanel';
 import { ColorUtils } from '../common/utils/ColorUtils';
 import { createLogger } from '../common/utils/Logger';
-import { getThemeConfig, ReadingTheme } from '../common/entity/NovelModel';
+import {
+  NovelParagraph,
+  ReadingFlipMode,
+  ReadingTheme,
+  decodeDomPos,
+  encodeDomPos,
+  getThemeConfig
+} from '../common/entity/NovelModel';
 import { NovelSeriesParams } from './NovelSeriesPage';
 import { NovelDetailParams } from '../common/entity/DetailEntity';
 import { UserDetailParams } from '../common/entity/UserDetailEntity';
@@ -20,34 +27,244 @@ import { EmptyStateView } from '../components/CommonWidgets';
 import { BookmarkSheet, BookmarkResult } from '../components/BookmarkSheet';
 import { ErrorStateView } from '../components/ErrorStateView';
 import { ContinuationUtil } from '../common/utils/ContinuationUtil';
-import { SymbolGlyphModifier } from '@kit.ArkUI';
-import { hdsEffect } from '@kit.UIDesignKit';
+import { NovelExportFormat } from '../services/NovelExportService';
+import { FqPaginationEngine, fqPageIndexForPosition } from '../reader/FqPagination';
+import { FqChapterLayout, FqReaderLayoutMetrics, FqReaderPageData } from '../reader/ReaderTypes';
+import { FqPageCanvas } from '../reader/FqPageCanvas';
+import { FqReaderFlip } from '../reader/FqReaderFlip';
+import { FqFlipTurnController } from '../reader/FqFlipTurn';
+import { ReadingFooter } from '../reader/ReadingFooter';
+import { FqVolumeKeyPaging } from '../reader/utils/FqVolumeKeyPaging';
 
 const logger = createLogger('NovelDetailPage');
 
 @Builder
-export function NovelDetailBuilder(name: string, param: Object) {
+export function NovelDetailBuilder() {
   NovelDetail()
 }
 
-
 @ComponentV2
 struct NovelDetail {
-
   @Local vm: NovelDetailViewModel | null = null;
   @Local isReadingMode: boolean = false;
   @Local showReadingSettings: boolean = false;
   @Local showCommentPanel: boolean = false;
   @Local showBookmarkSheet: boolean = false;
+  @Local showExportSheet: boolean = false;
+  @Local showCoverViewer: boolean = false;
   @Local showReadingBars: boolean = true;
-  // 标签长按菜单（isShow 由各胶囊按 menuTagName 匹配，避免多个菜单同时弹出）
   @Local showTagMenu: boolean = false;
   @Local menuTagName: string = '';
 
-  private webController: webview.WebviewController = new webview.WebviewController();
+  // 原生分页引擎状态
+  @Local chapterLayout: FqChapterLayout | null = null;
+  @Local pageMetrics: FqReaderLayoutMetrics = new FqReaderLayoutMetrics();
+  @Local currentPageIndex: number = 0;
+
   private pageStack: NavPathStack = new NavPathStack();
-  private htmlLoaded: boolean = false;
   private novelId: number = 0;
+  private scrollListScroller: Scroller = new Scroller();
+  private turnController: FqFlipTurnController = new FqFlipTurnController();
+  private paginationEngine: FqPaginationEngine | null = null;
+  private readerWidthVp: number = 0;
+  private readerHeightVp: number = 0;
+  private pageVisible: boolean = true;
+
+  aboutToDisappear(): void {
+    FqVolumeKeyPaging.disable();
+  }
+
+  private syncVolumeKey(): void {
+    const want = this.pageVisible &&
+      this.isReadingMode &&
+      (this.vm?.volumePaging ?? false) &&
+      this.vm?.flipMode !== 'scroll' &&
+      !this.showReadingSettings &&
+      !this.showReadingBars;
+    FqVolumeKeyPaging.sync(
+      want,
+      () => { if (this.turnController.turn) this.turnController.turn(false); },
+      () => { if (this.turnController.turn) this.turnController.turn(true); }
+    );
+  }
+
+  private getFlipModeCode(): number {
+    const mode = this.vm?.flipMode || 'simulation';
+    if (mode === 'slide') return 1;
+    if (mode === 'cover') return 2;
+    return 0; // simulation
+  }
+
+  private buildMetrics(widthVp: number, heightVp: number): FqReaderLayoutMetrics {
+    const m = new FqReaderLayoutMetrics();
+    let density = 3;
+    let scaledDensity = 3;
+    try {
+      const d = display.getDefaultDisplaySync();
+      if (d.densityPixels > 0) density = d.densityPixels;
+      if (d.scaledDensity > 0) scaledDensity = d.scaledDensity;
+    } catch (_e) { /* fallback */ }
+
+    const fontFp = this.vm?.fontSize || 18;
+    const lhRatio = this.vm?.lineHeight || 1.8;
+    const sidePadVp = 20;
+    const headerVp = PixState.topRectHeight + 24;
+    const footerVp = Math.max(PixState.bottomRectHeight, 16) + 22;
+    const contentTopVp = 8;
+    const contentBottomVp = 8;
+
+    m.density = density;
+    m.textDensity = scaledDensity;
+    m.pageWidthPx = Math.max(100, Math.floor(widthVp * density));
+    m.pageHeightPx = Math.max(100, Math.floor(heightVp * density));
+    m.sidePaddingVp = sidePadVp;
+    m.headerZoneVp = headerVp;
+    m.footerZoneVp = footerVp;
+    m.contentTopVp = contentTopVp;
+    m.contentBottomVp = contentBottomVp;
+    m.contentWidthPx = Math.max(80, Math.floor((widthVp - sidePadVp * 2) * density));
+    m.contentHeightPx = Math.max(120, Math.floor((heightVp - headerVp - footerVp - contentTopVp - contentBottomVp) * density));
+    m.fontSizeFp = fontFp;
+    m.lineHeightFp = Math.round(fontFp * lhRatio * 10) / 10;
+    m.fontSizePx = fontFp * scaledDensity;
+    m.lineHeightPx = m.lineHeightFp * scaledDensity;
+    m.paraGapVp = Math.round(fontFp * 0.55);
+    m.paraGapPx = m.paraGapVp * density;
+    m.titleFontFp = fontFp + 4;
+    m.titleLineFp = Math.round((fontFp + 4) * 1.4);
+    m.titleLinePx = m.titleLineFp * scaledDensity;
+    m.titleTopVp = 12;
+    m.titleTopPx = m.titleTopVp * density;
+    m.titleBottomVp = 12;
+    m.titleBottomPx = m.titleBottomVp * density;
+    m.columns = widthVp >= 720 ? 2 : 1;
+    m.columnGapPx = m.columns > 1 ? Math.floor(28 * density) : 0;
+    m.columnWidthPx = m.columns > 1 ? Math.floor((m.contentWidthPx - m.columnGapPx) / 2) : m.contentWidthPx;
+    return m;
+  }
+
+  private ensurePaginationEngine(): FqPaginationEngine {
+    if (!this.paginationEngine) {
+      this.paginationEngine = new FqPaginationEngine((text: string, fontSizeFp: number, fontWeight: string): number => {
+        try {
+          return _PixState.UIContext.getMeasureUtils().measureText({
+            textContent: text,
+            fontSize: `${fontSizeFp}fp`,
+            fontWeight: fontWeight === 'bold' ? FontWeight.Bold : FontWeight.Normal
+          });
+        } catch (_e) {
+          return text.length * fontSizeFp * this.pageMetrics.textDensity;
+        }
+      });
+    }
+    return this.paginationEngine;
+  }
+
+  /** 对当前小说执行原生分页排版，并恢复阅读位置 */
+  private relayoutPages(preserveCurrentPos: boolean = false): void {
+    if (!this.vm || this.vm.paragraphs.length === 0) return;
+    if (this.readerWidthVp <= 0 || this.readerHeightVp <= 0) return;
+
+    let anchorPara = 0;
+    let anchorChar = 0;
+    if (preserveCurrentPos && this.chapterLayout && this.chapterLayout.pages[this.currentPageIndex]) {
+      anchorPara = Math.max(0, this.chapterLayout.pages[this.currentPageIndex].startPara);
+      anchorChar = Math.max(0, this.chapterLayout.pages[this.currentPageIndex].startChar);
+    } else if (this.vm.savedPos) {
+      const dom = decodeDomPos(this.vm.savedPos);
+      if (dom) {
+        anchorPara = dom.para;
+        anchorChar = dom.char;
+      }
+    }
+
+    const metrics = this.buildMetrics(this.readerWidthVp, this.readerHeightVp);
+    this.pageMetrics = metrics;
+
+    const title = this.vm.novelInfo?.title || '';
+    const texts: string[] = [title];
+    const commentCounts: number[] = [0];
+    const pageBreaks: boolean[] = [false];
+    const titleFlags: boolean[] = [true];
+    const imageRatios: number[] = [0];
+
+    for (const p of this.vm.paragraphs) {
+      texts.push(p.isTitle || p.kind !== 'text' ? p.text : `\u3000\u3000${p.text}`);
+      commentCounts.push(0);
+      pageBreaks.push(p.pageBreakBefore);
+      titleFlags.push(p.isTitle);
+      imageRatios.push(p.kind === 'image' && p.imageUrl ? (p.imageRatio > 0 ? p.imageRatio : 1.33) : 0);
+    }
+
+    const engine = this.ensurePaginationEngine();
+    const layout = engine.layout(0, texts, metrics, commentCounts, pageBreaks, titleFlags, imageRatios);
+    this.chapterLayout = layout;
+
+    if (layout.pages.length === 0) {
+      this.currentPageIndex = 0;
+      return;
+    }
+    if (anchorPara > 0 || anchorChar > 0) {
+      this.currentPageIndex = Math.max(0, Math.min(layout.pages.length - 1,
+        fqPageIndexForPosition(layout.pages, anchorPara, anchorChar)));
+    } else if (!preserveCurrentPos && this.vm.savedProgress > 0) {
+      this.currentPageIndex = Math.min(layout.pages.length - 1,
+        Math.floor((this.vm.savedProgress / 100) * layout.pages.length));
+    } else {
+      this.currentPageIndex = 0;
+    }
+  }
+
+  private persistCurrentPageProgress(): void {
+    if (!this.vm || !this.chapterLayout || this.chapterLayout.pages.length === 0) return;
+    const total = this.chapterLayout.pages.length;
+    const page = this.chapterLayout.pages[this.currentPageIndex];
+    const pct = total <= 1 ? 100 : Math.round(((this.currentPageIndex + 1) / total) * 100);
+    const pos = page && page.startPara >= 0 ? encodeDomPos(page.startPara, page.startChar) : '';
+    this.vm.saveReadingProgress(pct, pos);
+  }
+
+  private enterReadingMode(): void {
+    this.isReadingMode = true;
+    this.showReadingBars = false;
+    ContinuationUtil.updateNovelReading(this.novelId, true);
+    if (this.vm && !this.vm.hasTextLoaded) {
+      this.vm.fetchNovelContent().then(() => {
+        if (this.vm && this.vm.flipMode !== 'scroll') {
+          this.relayoutPages(false);
+        }
+        this.syncVolumeKey();
+      });
+    } else {
+      if (this.vm && this.vm.flipMode !== 'scroll') {
+        this.relayoutPages(false);
+      }
+      this.syncVolumeKey();
+    }
+  }
+
+  private exitReadingMode(): void {
+    this.persistCurrentPageProgress();
+    this.isReadingMode = false;
+    this.showReadingSettings = false;
+    ContinuationUtil.updateNovelReading(this.novelId, false);
+    FqVolumeKeyPaging.disable();
+  }
+
+  private switchToNovel(targetId: number): void {
+    this.persistCurrentPageProgress();
+    this.novelId = targetId;
+    this.chapterLayout = null;
+    this.currentPageIndex = 0;
+    this.vm = new NovelDetailViewModel(targetId);
+    ContinuationUtil.updateCurrent(ContinuationUtil.buildNovelPayload(targetId, this.isReadingMode));
+    this.vm.fetchDetail();
+    this.vm.fetchNovelContent().then(() => {
+      if (this.isReadingMode && this.vm && this.vm.flipMode !== 'scroll') {
+        this.relayoutPages(false);
+      }
+    });
+  }
 
   build() {
     Stack() {
@@ -55,62 +272,1023 @@ struct NovelDetail {
         title: this.isReadingMode ? undefined : $r('app.string.novel_detail'),
         onReady: (ctx: NavDestinationContext) => {
           this.pageStack = ctx.pathStack;
-          let params: NovelDetailParams | null = null;
-          if (ctx?.pathInfo?.param) {
-            params = ctx.pathInfo.param as NovelDetailParams;
-          }
+          const params = ctx?.pathInfo?.param as NovelDetailParams | null;
           if (params && params.id) {
             this.novelId = params.id;
             const autoReading = params.autoEnterReading === true;
-            try {
-              this.vm = new NovelDetailViewModel(this.novelId);
-              this.vm.fetchDetail();
-              this.vm.fetchNovelContent().then(() => {
-                if (autoReading && !this.isReadingMode) {
-                  this.isReadingMode = true;
-                  ContinuationUtil.updateNovelReading(this.novelId, true);
-                }
-              });
-            } catch (e) {
-              logger.error('[onReady] Init Error:', e);
-            }
+            this.vm = new NovelDetailViewModel(this.novelId, params.contProgress, params.contPos);
+            this.vm.fetchDetail();
+            this.vm.fetchNovelContent().then(() => {
+              if (autoReading && !this.isReadingMode) {
+                this.enterReadingMode();
+              }
+            });
           }
         },
         onNaviShown: () => {
+          this.pageVisible = true;
           if (this.novelId > 0) {
             ContinuationUtil.enterContinuable(ContinuationUtil.buildNovelPayload(this.novelId, this.isReadingMode));
           }
+          this.syncVolumeKey();
         },
         onNaviHidden: () => {
+          this.pageVisible = false;
+          FqVolumeKeyPaging.disable();
           ContinuationUtil.leaveContinuable();
         },
         onBackPressed: () => {
+          if (this.showCoverViewer) {
+            this.showCoverViewer = false;
+            return true;
+          }
           if (this.isReadingMode) {
-            this.isReadingMode = false;
-            this.htmlLoaded = false;
-            ContinuationUtil.updateNovelReading(this.novelId, false);
+            this.exitReadingMode();
             return true;
           }
           return false;
         },
         content: () => {
-          this.Content()
+          this.Content();
         }
       })
         .bindSheet(this.showReadingSettings!!, this.ReadingSettingsPanel(), {
-          height: '50%',
+          height: SheetSize.FIT_CONTENT,
           dragBar: true,
+          onDisappear: () => {
+            this.syncVolumeKey();
+          }
+        })
+
+      // 封面大图查看器
+      if (this.showCoverViewer && this.vm && this.vm.coverImageUrl) {
+        this.CoverViewerOverlay();
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .bindSheet(this.showCommentPanel!!, this.CommentPanelBuilder(), {
+      height: '70%',
+      dragBar: true
+    })
+    .bindSheet(this.showBookmarkSheet!!, this.BookmarkSheetBuilder(), {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: true
+    })
+    .bindSheet(this.showExportSheet!!, this.ExportSheetBuilder(), {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: true
+    })
+  }
+
+  @Builder
+  Content() {
+    if (!this.vm || this.vm.isLoading) {
+      Column({ space: 12 }) {
+        LoadingProgress().width(42).height(42).color(PixState.currentThemeColor)
+        Text($r('app.string.loading_info')).fontSize(14).fontColor($r('sys.color.font_tertiary'))
+      }
+      .width('100%').height('100%').justifyContent(FlexAlign.Center)
+    } else if (this.isReadingMode) {
+      this.ReadingMode();
+    } else if (this.vm.novelInfo && tagCollectionVM.hasBlockedTags(this.vm.novelInfo.tags)) {
+      Column() {
+        EmptyStateView({
+          icon: $r('sys.symbol.exclamationmark_shield_fill'),
+          message: `该作品包含已屏蔽的关键词：${this.blockedTagNames().join('、')}`,
+          actionText: '取消屏蔽',
+          onAction: () => {
+            tagCollectionVM.removeBlockedNames(this.blockedTagNames());
+          }
+        })
+      }
+      .width('100%').height('100%').justifyContent(FlexAlign.Center)
+    } else if (!this.vm.novelInfo) {
+      ErrorStateView({
+        message: $r('app.string.loading_failed'),
+        onRetry: () => {
+          this.vm?.fetchDetail();
+        }
+      })
+    } else {
+      this.DetailMode();
+    }
+  }
+
+  private blockedTagNames(): string[] {
+    return tagCollectionVM.blockedNamesIn(this.vm?.novelInfo?.tags);
+  }
+
+  // ==================== 详情视图 ====================
+
+  @Builder
+  DetailMode() {
+    Stack({ alignContent: 8 - PixState.buttonPosition }) {
+      Scroll() {
+        Column({ space: 16 }) {
+          this.HeroHeader();
+          this.StatsRow();
+          this.TagsSection();
+          if (this.vm!.novelInfo?.caption) {
+            this.CaptionSection();
+          }
+          if (this.vm!.isInSeries) {
+            this.SeriesCard();
+          }
+          this.CommentEntry();
+          this.TextPreviewSection();
+        }
+        .width('100%')
+        .padding({
+          left: PixState.PageMarginValue,
+          right: PixState.PageMarginValue,
+          top: 8,
+          bottom: PixState.bottomRectHeight + 90
+        })
+      }
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .width('100%')
+      .height('100%')
+
+      this.BottomActionBar();
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  HeroHeader() {
+    Row({ space: 16 }) {
+      PixivImageComponent({
+        imageUrl: this.vm!.coverImageUrl,
+        imageWidth: 108,
+        imageHeight: 148,
+        imageBorder: { radius: 12 },
+        imageObjectFit: ImageFit.Cover
+      })
+        .onClick(() => {
+          if (this.vm!.coverImageUrl) {
+            this.showCoverViewer = true;
+          }
+        })
+
+      Column({ space: 8 }) {
+        Text(this.vm!.novelInfo?.title || '')
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary'))
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Row({ space: 8 }) {
+          PixivImageComponent({
+            imageUrl: this.vm!.novelInfo?.user?.profile_image_urls?.medium || '',
+            imageWidth: 24,
+            imageHeight: 24,
+            imageBorder: { radius: 12 }
+          })
+          Text(this.vm!.novelInfo?.user?.name || '')
+            .fontSize(13)
+            .fontColor($r('sys.color.font_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .onClick(() => {
+          if (this.vm!.novelInfo?.user) {
+            const p: UserDetailParams = { id: this.vm!.novelInfo.user.id, user: this.vm!.novelInfo.user };
+            this.pageStack.pushPathByName('user_detail', p, true);
+          }
+        })
+
+        Text(`${this.vm!.formatDate(this.vm!.novelInfo?.create_date)} · ${this.vm!.estimatedReadTime}`)
+          .fontSize(12)
+          .fontColor($r('sys.color.font_tertiary'))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  StatsRow() {
+    Row() {
+      this.StatCell('字数', this.vm!.formatWordCount(this.vm!.novelInfo?.text_length || 0))
+      this.StatCell('浏览', `${this.vm!.novelInfo?.total_view || 0}`)
+      this.StatCell('收藏', `${this.vm!.novelInfo?.total_bookmarks || 0}`)
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor($r('app.color.card_bg'))
+  }
+
+  @Builder
+  StatCell(label: string, val: string) {
+    Column({ space: 2 }) {
+      Text(val).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_primary'))
+      Text(label).fontSize(11).fontColor($r('sys.color.font_tertiary'))
+    }
+    .layoutWeight(1)
+  }
+
+  @Builder
+  TagsSection() {
+    if (this.vm!.novelInfo?.tags && this.vm!.novelInfo.tags.length > 0) {
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
+        ForEach(this.vm!.novelInfo.tags, (tag: PixivTag) => {
+          Text(tag.translated_name ? `#${tag.name} (${tag.translated_name})` : `#${tag.name}`)
+            .fontSize(12)
+            .fontColor(tagCollectionVM.isFavorite(tag.name) ? Color.White : PixState.currentThemeColor)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(12)
+            .backgroundColor(tagCollectionVM.isFavorite(tag.name) ? PixState.currentThemeColor : $r('app.color.brand_weak'))
+            .onClick(() => {
+              const p: SearchingPageParams = { keyword: tag.name, searchType: 'novel' };
+              this.pageStack.pushPathByName('searching_page', p, true);
+            })
+            .gesture(
+              LongPressGesture({ repeat: false, duration: 400 })
+                .onAction(() => {
+                  this.menuTagName = tag.name;
+                  this.showTagMenu = true;
+                })
+            )
+            .bindMenu(this.showTagMenu && this.menuTagName === tag.name, this.TagMenu(tag), {
+              onDisappear: () => {
+                if (this.menuTagName === tag.name) {
+                  this.showTagMenu = false;
+                }
+              }
+            })
+        }, (tag: PixivTag, idx: number) => `${tag.name}_${idx}`)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  TagMenu(tag: PixivTag) {
+    Menu() {
+      MenuItem({
+        content: tagCollectionVM.isFavorite(tag.name) ? '取消收藏关键词' : '收藏关键词',
+        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.star_circle')).fontColor(['#FF9500'])
+      })
+        .onClick(() => {
+          this.showTagMenu = false;
+          if (tagCollectionVM.isFavorite(tag.name)) tagCollectionVM.removeFavorite(tag.name);
+          else tagCollectionVM.addFavorite(tag.name, tag.translated_name || '');
+        })
+      MenuItem({
+        content: tagCollectionVM.isBlocked(tag.name) ? '取消屏蔽关键词' : '屏蔽关键词',
+        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.exclamationmark_shield_fill'))
+      })
+        .onClick(() => {
+          this.showTagMenu = false;
+          if (tagCollectionVM.isBlocked(tag.name)) tagCollectionVM.removeBlocked(tag.name);
+          else tagCollectionVM.addBlocked(tag.name, tag.translated_name || '');
         })
     }
-    .width('100%').height('100%')
-      .bindSheet(this.showCommentPanel!!, this.CommentPanelBuilder(), {
-        height: '70%',
-        dragBar: true
+  }
+
+  @Builder
+  CaptionSection() {
+    Column({ space: 6 }) {
+      Text('简介')
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('sys.color.font_secondary'))
+      Text((this.vm!.novelInfo?.caption || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))
+        .fontSize(14)
+        .lineHeight(22)
+        .fontColor($r('sys.color.font_primary'))
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(14)
+    .borderRadius(12)
+    .backgroundColor($r('app.color.card_bg'))
+  }
+
+  @Builder
+  SeriesCard() {
+    Row() {
+      Column({ space: 4 }) {
+        Text($r('app.string.series_works'))
+          .fontSize(12)
+          .fontColor($r('sys.color.font_tertiary'))
+        Text(this.vm!.novelInfo?.series?.title || '')
+          .fontSize(15)
+          .fontColor($r('sys.color.font_primary'))
+          .fontWeight(FontWeight.Medium)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(18).fontColor([$r('sys.color.font_tertiary')])
+    }
+    .padding(14)
+    .width('100%')
+    .borderRadius(12)
+    .backgroundColor($r('app.color.card_bg'))
+    .onClick(() => {
+      const series = this.vm!.novelInfo?.series;
+      if (!series) return;
+      const params: NovelSeriesParams = { seriesId: series.id, seriesTitle: series.title };
+      this.pageStack.pushPathByName('novel_series', params, true);
+    })
+  }
+
+  @Builder
+  CommentEntry() {
+    Row() {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.ellipsis_message_1'))
+          .fontColor([$r('sys.color.font_primary')])
+          .fontSize(19)
+        Text($r('app.string.check_out_comments')).fontSize(16)
+      }
+      Blank()
+      if ((this.vm!.novelInfo?.total_comments ?? 0) > 0) {
+        Text(`${this.vm!.novelInfo?.total_comments}`)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_tertiary'))
+          .margin({ right: 4 })
+      }
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontColor([$r('sys.color.font_tertiary')]).fontSize(19)
+    }
+    .width('100%')
+    .padding(14)
+    .borderRadius(12)
+    .backgroundColor($r('app.color.card_bg'))
+    .onClick(() => {
+      this.showCommentPanel = true;
+    })
+  }
+
+  @Builder
+  TextPreviewSection() {
+    Column({ space: 12 }) {
+      Text(this.vm!.novelText ? `${this.vm!.novelText.substring(0, 200)}...` : '正文加载中...')
+        .fontSize(15)
+        .lineHeight(26)
+        .fontColor($r('sys.color.font_secondary'))
+        .maxLines(6)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+
+      Button(this.vm!.savedProgress > 0 && this.vm!.savedProgress < 100
+        ? `继续阅读（已读 ${this.vm!.savedProgress}%）`
+        : $r('app.string.start_reading'))
+        .width('100%')
+        .height(48)
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Color.White)
+        .backgroundColor(PixState.currentThemeColor)
+        .borderRadius(24)
+        .onClick(() => {
+          this.enterReadingMode();
+        })
+    }
+    .width('100%')
+    .padding({ top: 4 })
+  }
+
+  @Builder
+  BottomActionBar() {
+    Column({ space: 4 }) {
+      // 导出按钮（短按默认格式导出，长按选择 EPUB/TXT/MD 或整系列合并导出）
+      Row() {
+        if (this.vm!.isDownloading) {
+          LoadingProgress().width(24).height(24).color(Color.White)
+        } else {
+          SymbolGlyph($r('sys.symbol.circle_and_arrow_down')).fontSize(24).fontColor([Color.White])
+        }
+      }
+      .width(56)
+      .height(52)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.vm!.downloadNovel();
+        if (appSettings.collecting_when_download) {
+          this.vm!.toggleBookmark(true);
+        }
       })
-      .bindSheet(this.showBookmarkSheet!!, this.BookmarkSheetBuilder(), {
-        height: SheetSize.FIT_CONTENT,
-        dragBar: true
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 400 })
+          .onAction(() => {
+            this.showExportSheet = true;
+          })
+      )
+
+      Divider().strokeWidth(0.5).width(28).color('#33FFFFFF')
+
+      // 收藏按钮（短按一键收藏，长按弹出高级收藏弹层）
+      Row() {
+        SymbolGlyph(this.vm!.isBookmarked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+          .fontSize(27)
+          .fontColor([this.vm!.isBookmarked ? PixState.currentThemeColor : Color.White])
+      }
+      .width(56)
+      .height(52)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(26)
+      .backgroundColor(this.vm!.isBookmarked
+        ? ColorUtils.getColorWithAlphaString(PixState.currentThemeColor, 30) : Color.Transparent)
+      .onClick(() => {
+        this.vm!.toggleBookmark();
       })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 400 })
+          .onAction(() => {
+            this.showBookmarkSheet = true;
+          })
+      )
+    }
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: 4, bottom: 4 })
+    .width(60)
+    .borderRadius(30)
+    .backgroundColor($r('sys.color.ohos_id_color_bottom_tab_icon_auxcolor_off02'))
+    .offset({
+      x: PixState.buttonPosition === 0 ? -PixState.PageMarginValue : PixState.PageMarginValue,
+      y: -PixState.windowHeight * 0.3
+    })
+    .visualEffect(new hdsEffect.HdsEffectBuilder()
+      .pointLight({
+        sourceType: hdsEffect.PointLightSourceType.BRIGHT,
+        illuminatedType: hdsEffect.PointLightIlluminatedType.DEFAULT_FEATHERING_BORDER
+      })
+      .buildEffect())
+  }
+
+  // ==================== 原生阅读器 ====================
+
+  @Builder
+  ReadingMode() {
+    Stack() {
+      if (this.vm!.isTextLoading) {
+        Column({ space: 12 }) {
+          LoadingProgress().width(40).height(40).color(PixState.currentThemeColor)
+          Text($r('app.string.content_loading')).fontSize(14).fontColor(getThemeConfig(UISettings.reading_color_mode).subtext)
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center)
+      } else if (this.vm!.paragraphs.length === 0) {
+        ErrorStateView({
+          message: $r('app.string.content_loading_failed'),
+          onRetry: () => {
+            if (this.vm) {
+              this.vm.hasTextLoaded = false;
+              this.vm.fetchNovelContent().then(() => {
+                if (this.vm && this.vm.flipMode !== 'scroll') {
+                  this.relayoutPages(false);
+                }
+              });
+            }
+          }
+        })
+      } else if (this.vm!.flipMode === 'scroll') {
+        this.ScrollReader();
+      } else {
+        this.PagedReader();
+      }
+
+      if (this.showReadingBars) {
+        this.ReadingTopBar();
+        this.ReadingBottomBar();
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(getThemeConfig(UISettings.reading_color_mode).bg)
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      const w = Number(newVal.width);
+      const h = Number(newVal.height);
+      if (w > 0 && h > 0 && (Math.abs(w - this.readerWidthVp) > 1 || Math.abs(h - this.readerHeightVp) > 1)) {
+        this.readerWidthVp = w;
+        this.readerHeightVp = h;
+        if (this.vm && this.vm.flipMode !== 'scroll' && this.vm.paragraphs.length > 0) {
+          this.relayoutPages(this.chapterLayout !== null);
+        }
+      }
+    })
+  }
+
+  private pageForSlot(slot: number): FqReaderPageData | null {
+    if (!this.chapterLayout) return null;
+    const idx = this.currentPageIndex + slot;
+    if (idx < 0 || idx >= this.chapterLayout.pages.length) return null;
+    return this.chapterLayout.pages[idx];
+  }
+
+  private footerTextForSlot(slot: number): string {
+    if (!this.chapterLayout || this.chapterLayout.pages.length === 0) return '';
+    const idx = this.currentPageIndex + slot;
+    const total = this.chapterLayout.pages.length;
+    if (idx < 0 || idx >= total) return '';
+    const pct = Math.round(((idx + 1) / total) * 100);
+    return `${idx + 1}/${total} · ${pct}%`;
+  }
+
+  private resolveParagraphImage(paraIndex: number): string {
+    if (!this.vm || paraIndex <= 0) return '';
+    const p = this.vm.paragraphs[paraIndex - 1];
+    return p && p.kind === 'image' ? p.imageUrl : '';
+  }
+
+  private resolveParagraphJump(paraIndex: number): number {
+    if (!this.vm || paraIndex <= 0) return -1;
+    const p = this.vm.paragraphs[paraIndex - 1];
+    return p && p.kind === 'jump' && p.jumpTargetPara >= 0 ? p.jumpTargetPara + 1 : -1;
+  }
+
+  /** 分页模式：仿真折角 / 平移 / 覆盖（FqReaderFlip + FqPageCanvas） */
+  @Builder
+  PagedReader() {
+    FqReaderFlip({
+      flipMode: this.getFlipModeCode(),
+      snapshotPrefix: `pixlume_novel_${this.novelId}`,
+      hasPrev: this.currentPageIndex > 0,
+      hasNext: this.chapterLayout !== null && this.currentPageIndex + 1 < this.chapterLayout.pages.length,
+      headerZoneVp: this.pageMetrics.headerZoneVp,
+      footerZoneVp: this.pageMetrics.footerZoneVp,
+      pageBgColor: getThemeConfig(UISettings.reading_color_mode).bg,
+      tapBlocked: this.showReadingBars,
+      turnController: this.turnController,
+      headerRenderer: (slot: number) => {
+        this.ReaderHeaderSlot(slot);
+      },
+      pageRenderer: (slot: number) => {
+        this.ReaderPageSlot(slot);
+      },
+      footerRenderer: (slot: number) => {
+        this.ReaderFooterSlot(slot);
+      },
+      ribbonRenderer: (slot: number) => {
+        this.ReaderRibbonSlot(slot);
+      },
+      onTurn: (isNext: boolean) => {
+        if (!this.chapterLayout) return;
+        const nextIdx = this.currentPageIndex + (isNext ? 1 : -1);
+        if (nextIdx >= 0 && nextIdx < this.chapterLayout.pages.length) {
+          this.currentPageIndex = nextIdx;
+          this.persistCurrentPageProgress();
+        }
+      },
+      onMenuTap: () => {
+        this.showReadingBars = !this.showReadingBars;
+        this.syncVolumeKey();
+      }
+    })
+  }
+
+  @Builder
+  ReaderHeaderSlot(_slot: number) {
+    Row() {
+      Text(this.vm?.novelInfo?.title || '')
+        .fontSize(11)
+        .fontColor(getThemeConfig(UISettings.reading_color_mode).subtext)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 20, right: 20, top: PixState.topRectHeight })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  ReaderPageSlot(slot: number) {
+    FqPageCanvas({
+      page: this.pageForSlot(slot),
+      metrics: this.pageMetrics,
+      fontColor: getThemeConfig(UISettings.reading_color_mode).text,
+      pageBgColor: getThemeConfig(UISettings.reading_color_mode).bg,
+      imageResolver: (paraIndex: number) => this.resolveParagraphImage(paraIndex),
+      jumpResolver: (paraIndex: number) => this.resolveParagraphJump(paraIndex),
+      linkColor: getThemeConfig(UISettings.reading_color_mode).accent,
+      onJumpTap: (targetPara: number) => {
+        if (this.chapterLayout && targetPara >= 0) {
+          const targetPage = fqPageIndexForPosition(this.chapterLayout.pages, targetPara, 0);
+          this.currentPageIndex = Math.max(0, Math.min(this.chapterLayout.pages.length - 1, targetPage));
+          this.persistCurrentPageProgress();
+        }
+      }
+    })
+  }
+
+  @Builder
+  ReaderFooterSlot(slot: number) {
+    Row() {
+      ReadingFooter({
+        centerText: this.footerTextForSlot(slot),
+        fontColor: getThemeConfig(UISettings.reading_color_mode).subtext
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ bottom: Math.max(PixState.bottomRectHeight, 8) })
+  }
+
+  @Builder
+  ReaderRibbonSlot(_slot: number) {
+    Row().width(0).height(0)
+  }
+
+  /** 滚动模式：原生 List 排版，脱离 WebView */
+  @Builder
+  ScrollReader() {
+    Column() {
+      List({ space: 12, scroller: this.scrollListScroller }) {
+        ListItem() {
+          Text(this.vm!.novelInfo?.title || '')
+            .fontSize(this.vm!.fontSize + 4)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
+            .width('100%')
+            .padding({ top: PixState.topRectHeight + 16, bottom: 8 })
+        }
+
+        ForEach(this.vm!.paragraphs, (para: NovelParagraph, idx: number) => {
+          ListItem() {
+            if (para.kind === 'image' && para.imageUrl) {
+              PixivImageComponent({
+                imageUrl: para.imageUrl,
+                imageWidth: '100%',
+                imageObjectFit: ImageFit.Contain,
+                imageBorder: { radius: 8 }
+              })
+            } else if (para.isTitle) {
+              Text(para.text)
+                .fontSize(this.vm!.fontSize + 2)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
+                .width('100%')
+                .padding({ top: 10, bottom: 4 })
+            } else if (para.kind === 'jump') {
+              Text(para.text)
+                .fontSize(this.vm!.fontSize - 1)
+                .fontColor(getThemeConfig(UISettings.reading_color_mode).accent)
+                .onClick(() => {
+                  if (para.jumpTargetPara >= 0) {
+                    this.scrollListScroller.scrollToIndex(para.jumpTargetPara + 1, true);
+                  }
+                })
+            } else {
+              Text(`\u3000\u3000${para.text}`)
+                .fontSize(this.vm!.fontSize)
+                .lineHeight(this.vm!.fontSize * this.vm!.lineHeight)
+                .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
+                .width('100%')
+            }
+          }
+        }, (_p: NovelParagraph, idx: number) => `p_${idx}`)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .padding({ left: 20, right: 20 })
+      .contentEndOffset(PixState.bottomRectHeight + 36)
+      .onScrollIndex((_start: number, end: number) => {
+        if (this.vm && this.vm.paragraphs.length > 0) {
+          const pct = Math.min(100, Math.round((end / this.vm.paragraphs.length) * 100));
+          this.vm.saveReadingProgress(pct, encodeDomPos(Math.max(0, end), 0));
+        }
+      })
+      .onClick(() => {
+        this.showReadingBars = !this.showReadingBars;
+      })
+
+      ReadingFooter({
+        centerText: `${this.vm!.savedProgress}%`,
+        fontColor: getThemeConfig(UISettings.reading_color_mode).subtext
+      })
+        .height(26)
+        .margin({ bottom: Math.max(PixState.bottomRectHeight, 8) })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  ReadingTopBar() {
+    Row({ space: 12 }) {
+      SymbolGlyph($r('sys.symbol.chevron_left'))
+        .fontSize(22)
+        .fontColor([getThemeConfig(UISettings.reading_color_mode).text])
+        .padding(8)
+        .onClick(() => {
+          this.exitReadingMode();
+        })
+
+      Text(this.vm?.novelInfo?.title || '')
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      SymbolGlyph($r('sys.symbol.circle_and_arrow_down'))
+        .fontSize(20)
+        .fontColor([getThemeConfig(UISettings.reading_color_mode).text])
+        .padding(8)
+        .onClick(() => {
+          this.showExportSheet = true;
+        })
+
+      SymbolGlyph($r('sys.symbol.gearshape'))
+        .fontSize(20)
+        .fontColor([getThemeConfig(UISettings.reading_color_mode).text])
+        .padding(8)
+        .onClick(() => {
+          this.showReadingSettings = true;
+          this.syncVolumeKey();
+        })
+    }
+    .width('100%')
+    .padding({ top: PixState.topRectHeight + 6, bottom: 8, left: 10, right: 12 })
+    .backgroundColor(getThemeConfig(UISettings.reading_color_mode).topBarBg)
+    .position({ x: 0, y: 0 })
+  }
+
+  @Builder
+  ReadingBottomBar() {
+    Column({ space: 8 }) {
+      if (this.vm && this.vm.flipMode !== 'scroll' && this.chapterLayout && this.chapterLayout.pages.length > 1) {
+        Row({ space: 10 }) {
+          Text(`${this.currentPageIndex + 1}`)
+            .fontSize(12)
+            .fontColor(getThemeConfig(UISettings.reading_color_mode).subtext)
+          Slider({
+            value: this.currentPageIndex,
+            min: 0,
+            max: this.chapterLayout.pages.length - 1,
+            step: 1
+          })
+            .layoutWeight(1)
+            .selectedColor(PixState.currentThemeColor)
+            .onChange((val: number) => {
+              const target = Math.round(val);
+              if (target !== this.currentPageIndex) {
+                this.currentPageIndex = target;
+                this.persistCurrentPageProgress();
+              }
+            })
+          Text(`${this.chapterLayout.pages.length}`)
+            .fontSize(12)
+            .fontColor(getThemeConfig(UISettings.reading_color_mode).subtext)
+        }
+        .width('100%')
+      }
+
+      if (this.vm!.isInSeries && (this.vm!.hasPrev || this.vm!.hasNext)) {
+        Row({ space: 12 }) {
+          Button($r('app.string.prev_page'))
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(13)
+            .enabled(this.vm!.hasPrev)
+            .backgroundColor(getThemeConfig(UISettings.reading_color_mode).cardBg)
+            .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
+            .onClick(() => {
+              if (this.vm!.prevNovel) this.switchToNovel(this.vm!.prevNovel.id);
+            })
+          Button($r('app.string.next_page'))
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(13)
+            .enabled(this.vm!.hasNext)
+            .backgroundColor(getThemeConfig(UISettings.reading_color_mode).cardBg)
+            .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
+            .onClick(() => {
+              if (this.vm!.nextNovel) this.switchToNovel(this.vm!.nextNovel.id);
+            })
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 10, bottom: Math.max(PixState.bottomRectHeight, 12) + 6 })
+    .backgroundColor(getThemeConfig(UISettings.reading_color_mode).topBarBg)
+    .position({ x: 0, y: '100%' })
+    .markAnchor({ x: 0, y: '100%' })
+  }
+
+  // ==================== 阅读设置 / 弹层 ====================
+
+  @Builder
+  ReadingSettingsPanel() {
+    Column({ space: 18 }) {
+      Text($r('app.string.reading_srttings'))
+        .fontSize(17)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('sys.color.font_primary'))
+        .width('100%')
+
+      // 阅读主题
+      Row({ space: 10 }) {
+        this.ThemeChip('白昼', 'light', '#FFFFFF', '#333333')
+        this.ThemeChip('羊皮纸', 'sepia', '#FBF5E5', '#5B4636')
+        this.ThemeChip('夜间', 'dark', '#1A1A2E', '#E0E0E0')
+      }
+      .width('100%')
+
+      // 翻页模式
+      Column({ space: 8 }) {
+        Text('翻页模式').fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%')
+        Row({ space: 8 }) {
+          this.FlipModeChip('仿真', 'simulation')
+          this.FlipModeChip('平移', 'slide')
+          this.FlipModeChip('覆盖', 'cover')
+          this.FlipModeChip('滚动', 'scroll')
+        }
+        .width('100%')
+      }
+
+      // 字号
+      Row({ space: 12 }) {
+        Text(`字号 ${this.vm?.fontSize || 18}`)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'))
+          .width(68)
+        Slider({ value: this.vm?.fontSize || 18, min: 14, max: 28, step: 1 })
+          .layoutWeight(1)
+          .selectedColor(PixState.currentThemeColor)
+          .onChange((v: number) => {
+            this.vm?.updateFontSize(v);
+            if (this.vm && this.vm.flipMode !== 'scroll') this.relayoutPages(true);
+          })
+      }
+      .width('100%')
+
+      // 行距
+      Row({ space: 12 }) {
+        Text(`行距 ${(this.vm?.lineHeight || 1.8).toFixed(1)}`)
+          .fontSize(13)
+          .fontColor($r('sys.color.font_secondary'))
+          .width(68)
+        Slider({ value: (this.vm?.lineHeight || 1.8) * 10, min: 13, max: 24, step: 1 })
+          .layoutWeight(1)
+          .selectedColor(PixState.currentThemeColor)
+          .onChange((v: number) => {
+            this.vm?.updateLineHeight(v / 10);
+            if (this.vm && this.vm.flipMode !== 'scroll') this.relayoutPages(true);
+          })
+      }
+      .width('100%')
+
+      // 音量键翻页
+      Row() {
+        Column({ space: 2 }) {
+          Text('音量键翻页').fontSize(14).fontColor($r('sys.color.font_primary'))
+          Text('分页阅读模式下按音量上/下键翻页').fontSize(11).fontColor($r('sys.color.font_tertiary'))
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Toggle({ type: ToggleType.Switch, isOn: this.vm?.volumePaging ?? false })
+          .selectedColor(PixState.currentThemeColor)
+          .onChange((isOn: boolean) => {
+            this.vm?.updateVolumePaging(isOn);
+          })
+      }
+      .width('100%')
+    }
+    .padding({ left: 20, right: 20, top: 12, bottom: PixState.bottomRectHeight + 24 })
+    .width('100%')
+  }
+
+  @Builder
+  ThemeChip(label: string, theme: ReadingTheme, bg: string, fg: string) {
+    Text(label)
+      .fontSize(13)
+      .fontColor(fg)
+      .textAlign(TextAlign.Center)
+      .layoutWeight(1)
+      .height(38)
+      .borderRadius(10)
+      .backgroundColor(bg)
+      .border({
+        width: UISettings.reading_color_mode === theme ? 2 : 1,
+        color: UISettings.reading_color_mode === theme ? PixState.currentThemeColor : $r('sys.color.comp_divider')
+      })
+      .onClick(() => {
+        UISettings.reading_color_mode = theme;
+      })
+  }
+
+  @Builder
+  FlipModeChip(label: string, mode: ReadingFlipMode) {
+    Text(label)
+      .fontSize(13)
+      .fontColor(this.vm?.flipMode === mode ? Color.White : $r('sys.color.font_primary'))
+      .textAlign(TextAlign.Center)
+      .layoutWeight(1)
+      .height(34)
+      .borderRadius(8)
+      .backgroundColor(this.vm?.flipMode === mode ? PixState.currentThemeColor : $r('sys.color.comp_background_tertiary'))
+      .onClick(() => {
+        this.vm?.updateFlipMode(mode);
+        if (mode !== 'scroll') {
+          this.relayoutPages(false);
+        }
+        this.syncVolumeKey();
+      })
+  }
+
+  @Builder
+  ExportSheetBuilder() {
+    Column({ space: 12 }) {
+      Text('导出小说')
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('sys.color.font_primary'))
+        .width('100%')
+
+      this.ExportOptionRow('导出为 EPUB（含封面与插图）', 'epub', false)
+      this.ExportOptionRow('导出为 TXT 纯文本', 'txt', false)
+      this.ExportOptionRow('导出为 Markdown', 'md', false)
+
+      if (this.vm?.isInSeries) {
+        Divider().color($r('sys.color.comp_divider'))
+        this.ExportOptionRow('合并导出整系列为 EPUB', 'epub', true)
+        this.ExportOptionRow('合并导出整系列为 TXT', 'txt', true)
+        this.ExportOptionRow('合并导出整系列为 Markdown', 'md', true)
+      }
+    }
+    .padding({ left: 20, right: 20, top: 12, bottom: PixState.bottomRectHeight + 24 })
+    .width('100%')
+  }
+
+  @Builder
+  ExportOptionRow(label: string, format: NovelExportFormat, wholeSeries: boolean) {
+    Button(label)
+      .width('100%')
+      .height(44)
+      .fontSize(14)
+      .fontColor(wholeSeries ? PixState.currentThemeColor : $r('sys.color.font_primary'))
+      .backgroundColor(wholeSeries ? $r('app.color.brand_weak') : $r('sys.color.comp_background_tertiary'))
+      .borderRadius(12)
+      .onClick(() => {
+        this.showExportSheet = false;
+        if (wholeSeries) {
+          this.vm?.exportWholeSeries(format);
+        } else {
+          this.vm?.downloadNovel(format);
+        }
+      })
+  }
+
+  @Builder
+  CoverViewerOverlay() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        PixivImageComponent({
+          imageUrl: this.vm!.coverImageUrl,
+          imageWidth: '100%',
+          imageHeight: '100%',
+          imageObjectFit: ImageFit.Contain
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.showCoverViewer = false;
+      })
+
+      SymbolGlyph($r('sys.symbol.xmark'))
+        .fontSize(22)
+        .fontColor([Color.White])
+        .padding(10)
+        .borderRadius(20)
+        .backgroundColor('#66000000')
+        .margin({ top: PixState.topRectHeight + 12, right: 16 })
+        .onClick(() => {
+          this.showCoverViewer = false;
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#E6000000')
+  }
+
+  @Builder
+  CommentPanelBuilder() {
+    CommentPanel({
+      targetId: this.novelId,
+      type: 'novel',
+      onClose: () => {
+        this.showCommentPanel = false;
+      }
+    })
   }
 
   @Builder
@@ -128,867 +1306,4 @@ struct NovelDetail {
       }
     })
   }
-
-  @Builder
-  Content() {
-    if (!this.vm || this.vm!.isLoading) {
-      this.LoadingView()
-    } else if (this.isReadingMode) {
-      this.ReadingMode()
-    } else if (this.vm!.novelInfo && tagCollectionVM.hasBlockedTags(this.vm!.novelInfo.tags)) {
-      // 屏蔽兜底：从列表过滤覆盖不到的入口直接打开时，整页占位
-      Column() {
-        EmptyStateView({
-          icon: $r('sys.symbol.exclamationmark_shield_fill'),
-          message: `该作品包含已屏蔽的关键词：${this.blockedTagNames().join('、')}`,
-          actionText: '取消屏蔽',
-          onAction: () => {
-            tagCollectionVM.removeBlockedNames(this.blockedTagNames());
-          }
-        })
-      }
-      .width('100%')
-      .height('100%')
-      .justifyContent(FlexAlign.Center)
-    } else {
-      this.DetailMode()
-    }
-  }
-
-  /** 当前作品命中的屏蔽词 */
-  private blockedTagNames(): string[] {
-    return tagCollectionVM.blockedNamesIn(this.vm?.novelInfo?.tags);
-  }
-
-  @Builder
-  LoadingView(tips?: ResourceStr) {
-    Column() {
-      LoadingProgress()
-        .width(48).height(48)
-        .color($r('sys.color.ohos_id_color_primary'))
-      if (tips) {
-        Text(tips)
-          .fontSize(14)
-          .margin({ top: 12 })
-          .fontColor($r('sys.color.font_tertiary'))
-      }
-    }.width('100%').height('100%')
-    .justifyContent(FlexAlign.Center)
-  }
-
-  // 详情界面
-  @Builder
-  DetailMode() {
-    Stack({ alignContent: 8 - PixState.buttonPosition }) {
-      Scroll() {
-        Column({ space: 0 }) {
-          this.HeroCoverSection()
-          Column({ space: 20 }) {
-            this.StatsRow()
-            this.TagsSection()
-            this.CaptionSection()
-            if (this.vm!.novelInfo?.series) {
-              this.SeriesSection()
-            }
-            this.CommentEntry()
-            Divider()
-              .color($r('sys.color.ohos_id_color_list_separator'))
-              .margin({ left: 16, right: 16, top: 4, bottom: 4 })
-            this.TextPreviewSection()
-          }
-          .padding({ left: 16, right: 16, top: 20, bottom: 120 })
-        }
-      }
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      // 底部收藏
-      this.BottomActionBar()
-    }
-    .width('100%').height('100%')
-  }
-  @Builder
-  HeroCoverSection() {
-    Stack() {
-      PixivImageComponent({
-        imageUrl: this.vm!.novelInfo?.image_urls?.medium || '',
-        imageObjectFit: ImageFit.Cover,
-        imageBorder: { radius: 0 }
-      }).width('100%').height(280)
-      Column() {
-        Blank()
-        Column({ space: 8 }) {
-          Text(this.vm!.novelInfo?.title || '')
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Color.White)
-            .textShadow({ radius: 4, color: '#99000000' })
-            .maxLines(2)
-            .width('100%')
-          Row({ space: 8 }) {
-            PixivImageComponent({
-              imageUrl: this.vm!.novelInfo?.user?.profile_image_urls?.medium || '',
-              imageObjectFit: ImageFit.Cover,
-              imageBorder: { radius: 10 }
-            }).width(20).height(20)
-            Text(this.vm!.novelInfo?.user?.name || '')
-              .fontSize(14)
-              .fontColor('#CCFFFFFF')
-              .textShadow({ radius: 2, color: '#99000000' })
-            Blank()
-            Text(this.vm!.estimatedReadTime)
-              .fontSize(12)
-              .fontColor('#99FFFFFF')
-              .textShadow({ radius: 2, color: '#99000000' })
-          }.width('100%')
-          .onClick(() => {
-            // 点击作者头像/名称跳转作者主页（与插画详情页 UserItem 行为一致）
-            const user = this.vm!.novelInfo?.user;
-            if (!user?.id) return;
-            const params: UserDetailParams = { id: user.id, user: user };
-            this.pageStack.pushPathByName('user_detail', params, true);
-          })
-        }.width('100%').padding({ left: 16, right: 16, bottom: 16 })
-      }
-      .width('100%')
-      .height('100%')
-      .linearGradient({ direction: GradientDirection.Bottom, colors: [['#00000000', 0.4], ['#CC000000', 1.0]] })
-    }.width('100%').height(280)
-  }
-  // 书籍状态
-  @Builder
-  StatsRow() {
-    Row({ space: 20 }) {
-      // 字数
-      Row({ space: 4 }) {
-        SymbolGlyph($r('sys.symbol.doc_text'))
-          .fontSize(16)
-          .fontColor([$r('sys.color.font_tertiary')]);
-        Text(this.vm!.formatWordCount(this.vm!.novelInfo?.text_length || 0))
-          .fontSize(13)
-          .fontColor($r('sys.color.font_tertiary'))
-      }
-      // 收藏数
-      Row({ space: 4 }) {
-        SymbolGlyph($r('sys.symbol.heart'))
-          .fontSize(16)
-          .fontColor([$r('sys.color.font_tertiary')]);
-        Text(`${this.vm!.novelInfo?.total_bookmarks || 0}`)
-          .fontSize(13)
-          .fontColor($r('sys.color.font_tertiary'))
-      }
-      // 浏览量
-      Row({ space: 4 }) {
-        SymbolGlyph($r('sys.symbol.eye'))
-          .fontSize(16)
-          .fontColor([$r('sys.color.font_tertiary')]);
-        Text(`${this.vm!.novelInfo?.total_view || 0}`)
-          .fontSize(13)
-          .fontColor($r('sys.color.font_tertiary'))
-      }
-      // 评论区
-      if ((this.vm!.novelInfo?.total_comments ?? 0) > 0) {
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.ellipsis_message_1'))
-            .fontSize(16)
-            .fontColor([$r('sys.color.font_tertiary')]);
-          Text(`${this.vm!.novelInfo?.total_comments}`)
-            .fontSize(13)
-            .fontColor($r('sys.color.font_tertiary'))
-        }
-      }
-      Blank()
-      // AI标识
-      if (this.vm!.novelInfo?.novel_ai_type === 2) {
-        Text($r('app.string.ai_assisted'))
-          .fontSize(11)
-          .fontColor($r('sys.color.font_tertiary'))
-          .padding({
-            left: 6,
-            right: 6,
-            top: 2,
-            bottom: 2
-          })
-          .borderRadius(4)
-          .backgroundColor('#18007DFF')
-      } else if (this.vm!.novelInfo?.novel_ai_type === 3) {
-        Text($r('app.string.ai_generated'))
-          .fontSize(11)
-          .fontColor($r('sys.color.font_tertiary'))
-          .padding({
-            left: 6,
-            right: 6,
-            top: 2,
-            bottom: 2
-          })
-          .borderRadius(4)
-          .backgroundColor('#18007DFF')
-      }
-      if (this.vm!.novelInfo?.x_restrict !== 0) {
-        Text('R-18')
-          .fontSize(12)
-          .fontColor(Color.Red)
-          .fontWeight(FontWeight.Bold)
-          .padding({
-            left: 6,
-            right: 6,
-            top: 2,
-            bottom: 2
-          })
-          .borderRadius(4)
-          .backgroundColor('#33FF0000')
-      }
-    }
-    .width('100%')
-  }
-  // 标签
-  @Builder
-  TagsSection() {
-    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-      ForEach(this.vm!.novelInfo?.tags || [], (tag: PixivTag) => {
-        Row({ space: 4 }) {
-          if (tagCollectionVM.isFavorite(tag.name)) {
-            SymbolGlyph($r('sys.symbol.star_circle'))
-              .fontSize(12)
-              .fontColor(['#FF9500'])
-          }
-          // Shaft 式：原文为主行，官方译文为次行小字
-          Column({ space: 2 }) {
-            Text(`# ${tag.name}`)
-              .fontSize(13)
-              .fontColor(tagCollectionVM.isFavorite(tag.name) ? '#FF9500' : PixState.currentThemeColor)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .maxLines(1)
-            if (tag.translated_name && tag.translated_name !== tag.name) {
-              Text(tag.translated_name)
-                .fontSize(10)
-                .fontColor(tagCollectionVM.isFavorite(tag.name) ? '#B3FF9500' : $r('sys.color.font_tertiary'))
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .maxLines(1)
-            }
-          }
-          .alignItems(HorizontalAlign.Start)
-          .constraintSize({ maxWidth: 300 })
-        }
-        .padding({
-          left: 8,
-          right: 8,
-          top: 4,
-          bottom: 4
-        })
-        .borderRadius(12)
-        .backgroundColor(tagCollectionVM.isFavorite(tag.name)
-          ? '#26FF9500'
-          : ColorUtils.getColorWithAlphaString(PixState.currentThemeColor, 15))
-        .constraintSize({ maxWidth: '100%' })
-        .onClick(() => {
-          // 点击标签直接以该标签为关键词搜索小说（用原始标签名保证 exact_match_for_tags 精确匹配），
-          // 关键词经路由参数传入，由搜索结果页 onReady 时发起搜索
-          toastUtil.animateTo({
-            curve: curves.interpolatingSpring(0, 1, 342, 38)
-          }, () => {
-            const p: SearchingPageParams = { keyword: tag.name, searchType: 'novel' };
-            this.pageStack.pushPathByName('searching_page', p, false);
-          })
-        })
-        .gesture(
-          LongPressGesture({ repeat: false, duration: 400 })
-            .onAction(() => {
-              this.menuTagName = tag.name;
-              this.showTagMenu = true;
-            })
-        )
-        .bindMenu(this.showTagMenu && this.menuTagName === tag.name, this.TagMenu(tag), {
-          placement: Placement.Bottom,
-          backgroundBlurStyle: BlurStyle.Thin,
-          onDisappear: () => {
-            this.showTagMenu = false
-          }
-        })
-      })
-    }.width('100%')
-  }
-
-  /** 标签长按菜单：收藏 / 屏蔽 */
-  @Builder
-  TagMenu(tag: PixivTag) {
-    Menu() {
-      MenuItem({
-        content: tagCollectionVM.isFavorite(tag.name) ? '取消收藏' : '收藏关键词',
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.star_circle')).fontColor(['#FF9500'])
-      })
-        .onClick(() => {
-          // 选中即收起：必须先关菜单再改数据，否则数据刷新引发菜单收起-展开-收起的闪烁
-          this.showTagMenu = false;
-          if (tagCollectionVM.isFavorite(tag.name)) {
-            tagCollectionVM.removeFavorite(tag.name);
-          } else {
-            tagCollectionVM.addFavorite(tag.name, tag.translated_name || '');
-          }
-        })
-      MenuItem({
-        content: tagCollectionVM.isBlocked(tag.name) ? '取消屏蔽' : '屏蔽关键词',
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.exclamationmark_shield_fill'))
-          .fontColor([$r('sys.color.font_secondary')])
-      })
-        .onClick(() => {
-          this.showTagMenu = false;
-          if (tagCollectionVM.isBlocked(tag.name)) {
-            tagCollectionVM.removeBlocked(tag.name);
-          } else {
-            tagCollectionVM.addBlocked(tag.name, tag.translated_name || '');
-          }
-        })
-    }
-  }
-  // 简介
-  @Builder
-  CaptionSection() {
-    Text(this.vm!.novelInfo?.caption || $r('app.string.no_caption'))
-      .fontSize(14)
-      .fontColor($r('sys.color.font_secondary'))
-      .maxLines(5)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
-      .width('100%')
-  }
-  // 作品系列
-  @Builder
-  SeriesSection() {
-    Row() {
-      Column({ space: 4 }) {
-        Text($r('app.string.series_works')).fontSize(12)
-          .fontColor($r('sys.color.font_tertiary'));
-        Text(this.vm!.novelInfo?.series?.title || '')
-          .fontSize(15)
-          .fontColor($r('sys.color.font_primary'))
-          .fontWeight(FontWeight.Medium)
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(18)
-        .fontColor([$r('sys.color.font_tertiary')])
-    }.padding(14)
-    .width('100%')
-    .borderRadius(12)
-    .backgroundColor($r('sys.color.ohos_id_color_hover'))
-    .onClick(() => {
-      const series = this.vm!.novelInfo?.series;
-      if (!series) return;
-      const params: NovelSeriesParams = {
-        seriesId: series.id,
-        seriesTitle: series.title
-      };
-      this.pageStack.pushPathByName('novel_series', params, true);
-    })
-  }
-  // 评论入口
-  @Builder
-  CommentEntry() {
-    Row() {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.ellipsis_message_1'))
-          .fontColor([$r('sys.color.font_primary')])
-          .fontSize(19);
-        Text($r('app.string.check_out_comments')).fontSize(16)
-      }
-      Blank()
-      if ((this.vm!.novelInfo?.total_comments ?? 0) > 0) {
-        Text(`${this.vm!.novelInfo?.total_comments}`)
-          .fontSize(13)
-          .fontColor($r('sys.color.font_tertiary'))
-          .margin({ right: 4 })
-      }
-      SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontColor([$r('sys.color.font_tertiary')])
-        .fontSize(19)
-    }
-    .width('100%')
-    .padding(14)
-    .borderRadius(12)
-    .backgroundColor($r('sys.color.ohos_id_color_hover'))
-    .onClick(() => {
-      this.showCommentPanel = true
-    })
-  }
-  // 正文预览
-  @Builder
-  TextPreviewSection() {
-    Column({ space: 12 }) {
-      Text() {
-        if (this.vm!.novelText) {
-          Span(this.vm!.novelText.substring(0, 200) + '...')
-        } else {
-          Span($r('app.string.content_loading'))
-          Span('...')
-        }
-      }
-        .fontSize(15)
-        .lineHeight(26)
-        .fontColor($r('sys.color.font_secondary'))
-        .maxLines(6)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-      Button($r('app.string.start_reading'))
-        .width('100%')
-        .height(48)
-        .fontSize(17)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Color.White)
-        .backgroundColor(PixState.currentThemeColor)
-        .borderRadius(24)
-        .onClick(() => {
-          this.enterReadingMode()
-        })
-    }.width('100%').padding({ top: 8 })
-  }
-  // 下载 + 收藏悬浮控制
-  @Builder
-  BottomActionBar() {
-    Column({ space: 4 }) {
-      // 下载按钮
-      Row() {
-        if (this.vm!.isDownloading) {
-          LoadingProgress()
-            .width(24).height(24)
-            .color(Color.White)
-        } else {
-          SymbolGlyph($r('sys.symbol.circle_and_arrow_down'))
-            .fontSize(24).fontColor([Color.White])
-        }
-      }
-      .width(56)
-      .height(52)
-      .justifyContent(FlexAlign.Center)
-      .onClick(() => {
-        this.vm!.downloadNovel();
-        if (appSettings.collecting_when_download) {
-          this.vm!.toggleBookmark(true)
-        }
-      })
-      // 分隔线
-      Divider()
-        .strokeWidth(0.5)
-        .width(28)
-        .color('#33FFFFFF')
-      // 收藏按钮
-      Row() {
-        SymbolGlyph(this.vm!.isBookmarked ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-          .fontSize(27)
-          .fontColor([this.vm!.isBookmarked ? PixState.currentThemeColor : Color.White])
-      }
-      .width(56)
-      .height(52)
-      .justifyContent(FlexAlign.Center)
-      .borderRadius(26)
-      .backgroundColor(this.vm!.isBookmarked ?
-        ColorUtils.getColorWithAlphaString(PixState.currentThemeColor, 30) : Color.Transparent)
-      .onClick(() => {
-        this.vm!.toggleBookmark()
-      })
-      .gesture(
-        LongPressGesture({ repeat: false, duration: 400 })
-          .onAction(() => {
-            this.showBookmarkSheet = true;
-          })
-      )
-    }
-    .alignItems(HorizontalAlign.Center)
-    .padding({ top: 4, bottom: 4 })
-    .width(60)
-    .borderRadius(30)
-    .backgroundColor($r('sys.color.ohos_id_color_bottom_tab_icon_auxcolor_off02'))
-    .offset({ x: PixState.buttonPosition === 0 ? -PixState.PageMarginValue : PixState.PageMarginValue, y: -PixState.windowHeight * 0.3 })
-    .visualEffect(new hdsEffect.HdsEffectBuilder()
-      .pointLight({
-        sourceType: hdsEffect.PointLightSourceType.BRIGHT, // 组件自身发光效果（与作品详情页一致，常亮）
-        illuminatedType: hdsEffect.PointLightIlluminatedType.DEFAULT_FEATHERING_BORDER // 组件受光效果
-      })
-      .buildEffect())
-  }
-
-  // 阅读界面
-  @Builder
-  ReadingMode() {
-    Stack() {
-      if (this.vm!.isTextLoading) {
-        this.LoadingView($r('app.string.content_loading'))
-      } else if (this.vm!.readingMode === 'webview') {
-        this.WebReader()
-      } else if (this.vm!.novelText) {
-        this.NativeReader()
-      } else {
-        ErrorStateView({
-          message: $r('app.string.content_loading_failed'),
-          onRetry: () => {
-            if (this.vm) {
-              this.vm.hasTextLoaded = false;
-              this.vm.isTextLoading = true;
-              this.vm.fetchNovelContent();
-            }
-          }
-        })
-      }
-
-      if (this.showReadingBars) {
-        this.ReadingTopBar()
-        if (this.vm!.isInSeries && this.vm!.hasPrev && this.vm!.hasNext) {
-          this.ReadingBottomBar()
-        }
-      }
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(getThemeConfig(UISettings.reading_color_mode).bg)
-    .onClick(() => {
-      if (!this.vm!.isTextLoading && this.vm!.novelText) {
-        toastUtil.animateTo({ duration: 200 }, () => {
-          this.showReadingBars = !this.showReadingBars;
-        });
-      }
-    })
-  }
-  // web阅读器
-  @Builder
-  WebReader() {
-    Web({ src: '', controller: this.webController })
-      .width('100%')
-      .height('100%')
-      .backgroundColor(getThemeConfig(UISettings.reading_color_mode).bg)
-      .javaScriptAccess(true)
-      .domStorageAccess(true)
-      .mixedMode(MixedMode.All)
-      .onlineImageAccess(true)
-      .zoomAccess(true)
-      .textZoomAtio(100)
-      .onControllerAttached(() => {
-        this.loadWebContent();
-      })
-  }
-  // 原生阅读器
-  @Builder
-  NativeReader() {
-    Scroll() {
-      Column() {
-        // 顶部留白
-        Blank().height(this.showReadingBars ? (PixState.topRectHeight + 52) : PixState.topRectHeight)
-        // 正文区域
-        Column({ space: 0 }) {
-          ForEach(this.getParagraphs(), (paragraph: string) => {
-            Text(paragraph)
-              .fontSize(this.vm!.fontSize)
-              .lineHeight(this.vm!.fontSize * this.vm!.lineHeight)
-              .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
-              .width('100%')
-              .textIndent(this.vm!.fontSize * 2)
-              .margin({ bottom: this.vm!.fontSize * 0.3 })
-          })
-        }
-        .width('100%')
-        .padding({ left: 20, right: 20 })
-        // 底部留白：动态计算，防止文字被底栏/手势条遮挡
-        Blank().height(this.calculateBottomPadding())
-      }
-      .width('100%')
-    }
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
-    .backgroundColor(Color.Transparent)
-  }
-  // 阅读顶栏
-  @Builder
-  ReadingTopBar() {
-    Column() {
-      Row() {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(24)
-            .fontColor([getThemeConfig(UISettings.reading_color_mode).text])
-        }.width(40).height(40)
-        .backgroundColor($r('sys.color.button_background_color_transparent'))
-        .onClick(() => {
-          this.isReadingMode = false;
-          this.htmlLoaded = false;
-        })
-
-        Blank()
-        Text(this.vm!.novelInfo?.title || '')
-          .fontSize(15)
-          .fontColor(getThemeConfig(UISettings.reading_color_mode).text)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-          .padding({ left: 8, right: 8 })
-        Blank()
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.ellipsis_message_1'))
-            .fontSize(24)
-            .fontColor([getThemeConfig(UISettings.reading_color_mode).text])
-        }.width(40).height(40)
-        .backgroundColor($r('sys.color.button_background_color_transparent'))
-        .onClick(() => {
-          this.showCommentPanel = true
-        })
-
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.text_badge_questionmark'))
-            .fontSize(24)
-            .fontColor([getThemeConfig(UISettings.reading_color_mode).text])
-        }
-        .width(40)
-        .height(40)
-        .backgroundColor($r('sys.color.button_background_color_transparent'))
-        .margin({ left: 8 })
-        .onClick(() => {
-          this.showReadingSettings = true
-        })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, bottom: 8 })
-    }
-    .width('100%')
-    .padding({ top: PixState.topRectHeight })
-    .position({ x: 0, y: 0 })
-    .zIndex(10)
-    .linearGradient({
-      direction: GradientDirection.Bottom,
-      colors: [
-        [ColorUtils.getColorWithAlphaString(getThemeConfig(UISettings.reading_color_mode).bg, 90), 0.0],
-        [ColorUtils.getColorWithAlphaString(getThemeConfig(UISettings.reading_color_mode).bg, 0), 1.0]
-      ]
-    })
-    .transition(TransitionEffect.OPACITY)
-  }
-  // 阅读底栏
-  @Builder
-  ReadingBottomBar() {
-    Row({ space: 12 }) {
-      Button(this.vm!.prevTitle)
-        .layoutWeight(1)
-        .height(40)
-        .fontSize(14)
-        .enabled(this.vm!.hasPrev)
-        .backgroundColor(getThemeConfig(UISettings.reading_color_mode).cardBg)
-        .fontColor(this.vm!.hasPrev ?
-          getThemeConfig(UISettings.reading_color_mode).text :
-          getThemeConfig(UISettings.reading_color_mode).subtext)
-        .borderRadius(20)
-        .onClick(() => {
-          this.navigateToNovel('prev')
-        })
-      Button(this.vm!.nextTitle)
-        .layoutWeight(1)
-        .height(40)
-        .fontSize(14)
-        .enabled(this.vm!.hasNext)
-        .backgroundColor(this.vm!.hasNext ?
-          getThemeConfig(UISettings.reading_color_mode).accent :
-          getThemeConfig(UISettings.reading_color_mode).cardBg)
-        .fontColor(this.vm!.hasNext ? Color.White : getThemeConfig(UISettings.reading_color_mode).subtext)
-        .borderRadius(20)
-        .onClick(() => {
-          this.navigateToNovel('next')
-        })
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: PixState.bottomRectHeight + 8 })
-    .backgroundColor(getThemeConfig(UISettings.reading_color_mode).bg)
-    .shadow({
-      radius: 12,
-      color: ColorUtils.getColorWithAlphaString(getThemeConfig(UISettings.reading_color_mode).bg, 30),
-      offsetY: -2
-    })
-    .transition(TransitionEffect.OPACITY)
-    .position({ x: 0, y: '100%' })
-    .translate({ y: '-100%' })
-  }
-
-  // 设置面板
-  @Builder
-  ReadingSettingsPanel() {
-    Column({ space: 24 }) {
-      Row() {
-        Text($r('app.string.reading_srttings'))
-          .fontSize(18)
-          .layoutWeight(1)
-          .fontWeight(FontWeight.Bold)
-      }.width('100%')
-
-      Column({ space: 12 }) {
-        Text('字号').fontSize(15).fontColor($r('sys.color.font_secondary')).width('100%')
-        Row({ space: 16 }) {
-          Text('A').fontSize(14).fontColor($r('sys.color.font_secondary'))
-          Slider({
-            value: this.vm!.fontSize,
-            min: 14,
-            max: 28,
-            step: 1,
-            style: SliderStyle.InSet
-          })
-            .layoutWeight(1)
-            .trackColor($r('sys.color.ohos_id_color_hover'))
-            .selectedColor(PixState.currentThemeColor)
-            .onChange((value: number) => {
-              if (this.vm) {
-                this.vm.fontSize = Math.round(value);
-                this.htmlLoaded = false;
-                if (this.vm.readingMode == 'webview') {
-                  this.loadWebContent();
-                }
-              }
-            })
-          Text('A').fontSize(22).fontWeight(FontWeight.Bold).fontColor($r('sys.color.font_secondary'))
-        }
-
-        Text(`${this.vm!.fontSize}px`)
-          .fontSize(13)
-          .fontColor($r('sys.color.font_tertiary'))
-          .width('100%')
-          .textAlign(TextAlign.Center)
-      }
-
-      Column({ space: 12 }) {
-        Text('行间距').fontSize(15).fontColor($r('sys.color.font_secondary')).width('100%')
-        Row({ space: 8 }) {
-          ForEach([1.5, 1.8, 2.0, 2.5, 3.0], (lh: number) => {
-            Column() {
-              Text(`${lh}`)
-                .fontSize(14)
-                .fontColor(this.vm!.lineHeight === lh ? Color.White : $r('sys.color.font_primary'))
-            }
-            .width(52)
-            .height(40)
-            .justifyContent(FlexAlign.Center)
-            .borderRadius(18)
-            .backgroundColor(
-              this.vm!.lineHeight === lh ? PixState.currentThemeColor : $r('sys.color.ohos_id_color_hover'))
-            .onClick(() => {
-              if (this.vm) {
-                this.vm.lineHeight = lh;
-                this.htmlLoaded = false;
-                if (this.vm.readingMode == 'webview') {
-                  this.loadWebContent();
-                }
-              }
-            })
-          })
-        }
-      }
-
-      Column({ space: 12 }) {
-        Text('阅读主题').fontSize(15).fontColor($r('sys.color.font_secondary')).width('100%')
-        Row({ space: 12 }) {
-          this.ThemeButton('light', '日间', '#FFFFFF', '#333333', $r('sys.symbol.sun_max'))
-          this.ThemeButton('sepia', '护眼', '#FBF5E5', '#5B4640', $r('sys.symbol.leaf'))
-          this.ThemeButton('dark', '夜间', '#1A1A2E', '#E0E0E0', $r('sys.symbol.moon'))
-        }
-      }
-    }.padding(24).width('100%')
-  }
-  // 主题按钮
-  @Builder
-  ThemeButton(theme: string, label: string, bgColor: ResourceColor, textColor: ResourceColor, icon: Resource) {
-    Column() {
-      SymbolGlyph(icon)
-        .fontSize(18)
-        .fontColor([UISettings.reading_color_mode === theme ? Color.White : textColor])
-      Text(label)
-        .fontSize(13)
-        .margin({ top: 4 })
-        .fontColor(UISettings.reading_color_mode === theme ? Color.White : textColor)
-    }
-    .height(44)
-    .layoutWeight(1)
-    .borderRadius(12)
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(UISettings.reading_color_mode === theme ? PixState.currentThemeColor : bgColor)
-    .border({ width: UISettings.reading_color_mode === theme ? 0 : 1, color: $r('sys.color.ohos_id_color_list_separator') })
-    .onClick(() => {
-      if (this.vm) {
-        UISettings.reading_color_mode = theme as ReadingTheme;
-        this.htmlLoaded = false;
-        if (this.vm.readingMode == 'webview') {
-          this.loadWebContent();
-        }
-      }
-    })
-  }
-
-  // 评论区面板
-  @Builder
-  CommentPanelBuilder() {
-    CommentPanel({
-      type: 'novel',
-      targetId: this.novelId,
-      onClose: () => {
-        this.showCommentPanel = false
-      }
-    })
-  }
-
-  // 进入阅读正文界面
-  async enterReadingMode() {
-    if (!this.vm) {
-      return;
-    }
-    if (!this.vm.hasTextLoaded) {
-      this.vm.isTextLoading = true;
-    }
-    this.showReadingBars = true;
-    toastUtil.animateTo({ duration: 250, curve: Curve.EaseInOut }, () => {
-      this.isReadingMode = true;
-    });
-    if (!this.vm.hasTextLoaded) {
-      await this.vm.fetchNovelContent();
-    }
-  }
-
-  // 加载web文本
-  private loadWebContent() {
-    if (!this.vm || this.htmlLoaded) {
-      return;
-    }
-    const html = this.vm.getReadingHTML();
-    logger.info(`loadWebContent: HTML length = ${html.length}`);
-    this.webController.loadData(html, 'text/html', 'UTF-8');
-    this.htmlLoaded = true;
-  }
-
-  // 智能计算底部留白高度
-  private calculateBottomPadding(): number {
-    // 如果控制栏隐藏，只需避开系统手势条高度 + 少量呼吸空间
-    if (!this.showReadingBars) {
-      return PixState.bottomRectHeight + 20;
-    }
-    // 如果有翻页底栏，需要留出底栏高度 + 手势条高度
-    if (this.vm!.isInSeries) {
-      return PixState.bottomRectHeight + 76;
-    }
-    // 如果没有翻页底栏，同样只需留出手势条高度 + 呼吸空间
-    return PixState.bottomRectHeight + 20;
-  }
-
-  // 获取正文段落
-  private getParagraphs(): string[] {
-    const text = this.vm?.novelText || '';
-    if (!text) {
-      return ['正文加载失败...'];
-    }
-    return text.split('\n').filter(line => {
-      const trimmed = line.trim();
-      return trimmed.length > 0 && !trimmed.startsWith('[chapter:') && !trimmed.startsWith('[newpage]') &&
-        !trimmed.startsWith('[pixivimage:') && !trimmed.startsWith('[jump:');
-    });
-  }
-
-  // 翻页控制
-  private navigateToNovel(direction: 'prev' | 'next') {
-    const novel = direction === 'prev' ? this.vm?.prevNovel : this.vm?.nextNovel;
-    if (!novel) return;
-    if (!novel.viewable) return; // 不可阅读的直接拦截
-
-    this.htmlLoaded = false;
-    this.vm = new NovelDetailViewModel(novel.id);
-    this.vm.fetchDetail();
-    this.vm.fetchNovelContent();
-  }
-
 }

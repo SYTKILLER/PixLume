@@ -149,6 +149,11 @@
       "name": "image_search_web",
       "pageSourceFile": "src/main/ets/view/ImageSearchWebPage.ets",
       "buildFunction": "ImageSearchWebPageBuilder"
+    },
+    {
+      "name": "novel_watch",
+      "pageSourceFile": "src/main/ets/view/more/NovelWatchPage.ets",
+      "buildFunction": "NovelWatchPageBuilder"
     }
   ]
 }

@@ -1219,6 +1219,18 @@
     {
       "name": "saved_accounts_quick_login",
       "value": "历史 / 跨设备同步账号"
+    },
+    {
+      "name": "novel_watch",
+      "value": "小说追更"
+    },
+    {
+      "name": "novel_watch_empty",
+      "value": "暂无正在追更的小说系列"
+    },
+    {
+      "name": "novel_export_format",
+      "value": "小说默认导出格式"
     }
   ]
 }

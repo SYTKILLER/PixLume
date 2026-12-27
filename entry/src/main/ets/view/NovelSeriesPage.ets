@@ -1,9 +1,14 @@
-import { PixState } from "../entryability/AppState";
+import { SymbolGlyphModifier } from "@kit.ArkUI";
+import { PixState, _PixState } from "../entryability/AppState";
 import { createLogger } from "../common/utils/Logger";
 import { NovelSeriesViewModel } from "../viewmodel/NovelSeriesViewModel";
 import { NaviContainer } from "../components/NaviContainer";
 import { NovelListView } from "../components/NovelListView";
 import { EmptyStateView } from "../components/CommonWidgets";
+import { pixiv } from "../services/PixivService";
+import { toastUtil } from "../common/utils/ToastUtils";
+import { appSettings } from "../common/entity/SettingsModel";
+import { NovelExportFormat, exportNovelSeries } from "../services/NovelExportService";
 
 const logger = createLogger('NovelSeriesPage');
 
@@ -25,19 +30,76 @@ struct NovelSeries {
 
   @Local vm: NovelSeriesViewModel | null = null;
   @Local seriesTitle: string = '';
+  @Local isWatched: boolean = false;
+  @Local isExporting: boolean = false;
+  private seriesId: number = 0;
+
+  private topButtons(): NavigationMenuItem[] {
+    return [
+      {
+        value: this.isWatched ? '取消追更' : '追更',
+        symbolIcon: new SymbolGlyphModifier(
+          this.isWatched ? $r('sys.symbol.star_fill') : $r('sys.symbol.star')
+        ),
+        action: () => {
+          this.toggleWatch();
+        }
+      },
+      {
+        value: '合并导出',
+        symbolIcon: new SymbolGlyphModifier($r('sys.symbol.circle_and_arrow_down')),
+        action: () => {
+          this.exportSeries();
+        }
+      }
+    ];
+  }
+
+  private async toggleWatch(): Promise<void> {
+    if (this.seriesId <= 0) return;
+    try {
+      if (this.isWatched) {
+        await pixiv.watchListNovelDelete(String(this.seriesId));
+        this.isWatched = false;
+        toastUtil.showToast({ message: '已取消追更' });
+      } else {
+        await pixiv.watchListNovelAdd(String(this.seriesId));
+        this.isWatched = true;
+        toastUtil.showToast({ message: '已加入小说追更' });
+      }
+    } catch (e) {
+      logger.error(`toggleWatch failed: ${JSON.stringify(e)}`);
+      toastUtil.showToast({ message: '追更操作失败' });
+    }
+  }
+
+  private async exportSeries(): Promise<void> {
+    if (this.isExporting || this.seriesId <= 0) return;
+    this.isExporting = true;
+    try {
+      const fmt: NovelExportFormat = (appSettings.novel_export_format as NovelExportFormat) || 'epub';
+      await exportNovelSeries(_PixState.Context, this.seriesId, this.seriesTitle, fmt);
+    } finally {
+      this.isExporting = false;
+    }
+  }
 
   build() {
     NaviContainer({
       title: this.seriesTitle !== '' ? this.seriesTitle : $r('app.string.series_works'),
+      buttons: this.topButtons(),
       content: () => {
         this.Content()
       },
       onReady: (ctx: NavDestinationContext) => {
         const params = ctx.pathInfo.param as NovelSeriesParams | null;
         if (params && params.seriesId) {
+          this.seriesId = params.seriesId;
           this.seriesTitle = params.seriesTitle || '';
           this.vm = new NovelSeriesViewModel(params.seriesId);
-          this.vm.fetch();
+          this.vm.fetch().then(() => {
+            this.isWatched = this.vm?.seriesDetail?.watchlist_added === true;
+          });
         }
       }
     })

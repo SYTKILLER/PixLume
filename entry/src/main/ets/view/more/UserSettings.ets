@@ -303,6 +303,23 @@ struct UserSettings {
         }
       }),
       new CustomItemInfo({
+        symbol: $r('sys.symbol.book'),
+        iconBg: '#5856D6',
+        title: $r('app.string.novel_export_format'),
+        type: ItemActionType.MENU,
+        id: 'novel_export_format',
+        value: appSettings.novel_export_format,
+        menuOptions: [
+          new MenuOption('epub', 'EPUB（含封面与插图）'),
+          new MenuOption('txt', 'TXT 纯文本'),
+          new MenuOption('md', 'Markdown')
+        ],
+        onChange: (value) => {
+          appSettings.novel_export_format = value as string
+          appSettings.save()
+        }
+      }),
+      new CustomItemInfo({
         symbol: $r('sys.symbol.person_badge_heart_fill'),
         iconBg: '#FF3B30',
         title: $r('app.string.follow_after_collecting'),

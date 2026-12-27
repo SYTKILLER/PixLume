@@ -84,6 +84,14 @@ export default class DownloadRecordInfo {
   @Column({ name: 'create_time', type: 'INTEGER', notNull: true })
   create_time: number = Date.now();
 
+  /** 所属系列 ID（同系列小说折叠分组用，0 = 非系列） */
+  @Column({ name: 'series_id', type: 'INTEGER', defaultValue: 0 })
+  seriesId: number = 0;
+
+  /** 所属系列标题 */
+  @Column({ name: 'series_title', type: 'TEXT', defaultValue: '' })
+  seriesTitle: string = '';
+
   constructor() {
   }
 }

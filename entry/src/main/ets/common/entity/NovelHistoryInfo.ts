@@ -52,6 +52,14 @@ export default class NovelHistoryInfo {
   @Column({ name: 'access_time', type: 'INTEGER', notNull: true })
   accessTime: number = 0;
 
+  // 阅读进度百分比（0-100）
+  @Column({ name: 'read_progress', type: 'INTEGER', defaultValue: 0 })
+  readProgress: number = 0;
+
+  // 原生分页精确位置（'p2:段:字'）
+  @Column({ name: 'read_pos', type: 'TEXT', defaultValue: '' })
+  readPos: string = '';
+
   /**
    * 构造函数，直接传入 API 返回的 PixivNovel 对象
    */

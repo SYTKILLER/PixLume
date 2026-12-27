@@ -105,6 +105,12 @@ export class AppSettings {
   // 鸿蒙分布式能力开关：应用接续 / 账号跨设备同步
   @Trace app_continuation: boolean = true
   @Trace account_sync: boolean = true
+  // 小说阅读与导出设置（持久化）
+  @Trace novel_font_size: number = 18
+  @Trace novel_line_height: number = 1.8
+  @Trace novel_flip_mode: string = 'simulation'
+  @Trace novel_volume_paging: boolean = false
+  @Trace novel_export_format: string = 'epub'
   // 桌面卡片图片来源：recommend=推荐 / follow=动态 / rank:<mode>=排行页榜单
   @Trace card_image_source: string = 'recommend'
 
@@ -143,6 +149,11 @@ export class AppSettings {
       this.image_search_source = (json["image_search_source"] as string) ?? this.image_search_source;
       this.app_continuation = (json["app_continuation"] as boolean) ?? this.app_continuation;
       this.account_sync = (json["account_sync"] as boolean) ?? this.account_sync;
+      this.novel_font_size = (json["novel_font_size"] as number) ?? this.novel_font_size;
+      this.novel_line_height = (json["novel_line_height"] as number) ?? this.novel_line_height;
+      this.novel_flip_mode = (json["novel_flip_mode"] as string) ?? this.novel_flip_mode;
+      this.novel_volume_paging = (json["novel_volume_paging"] as boolean) ?? this.novel_volume_paging;
+      this.novel_export_format = (json["novel_export_format"] as string) ?? this.novel_export_format;
       this.card_image_source = (json["card_image_source"] as string) ?? this.card_image_source;
 
       console.info("[AppSettings] App配置加载成功");
@@ -182,6 +193,11 @@ export class AppSettings {
         "image_search_source": this.image_search_source,
         "app_continuation": this.app_continuation,
         "account_sync": this.account_sync,
+        "novel_font_size": this.novel_font_size,
+        "novel_line_height": this.novel_line_height,
+        "novel_flip_mode": this.novel_flip_mode,
+        "novel_volume_paging": this.novel_volume_paging,
+        "novel_export_format": this.novel_export_format,
         "card_image_source": this.card_image_source
       };
       const jsonStr: string = JSON.stringify(data);
@@ -221,6 +237,11 @@ export class AppSettings {
       this.image_search_source = 'saucenao'
       this.app_continuation = true
       this.account_sync = true
+      this.novel_font_size = 18
+      this.novel_line_height = 1.8
+      this.novel_flip_mode = 'simulation'
+      this.novel_volume_paging = false
+      this.novel_export_format = 'epub'
       this.card_image_source = 'recommend'
 
       this.save()

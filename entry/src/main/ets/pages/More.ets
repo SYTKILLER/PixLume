@@ -115,6 +115,17 @@ export struct More {
       }),
       // 功能
       new CustomItemInfo({ id: 'function', title: $r('app.string.function'), type: ItemActionType.GROUP }),
+      // 小说追更
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.book'),
+        iconBg: '#FF9500',
+        title: $r('app.string.novel_watch'),
+        type: ItemActionType.ROUTER_BLANK,
+        id: 'novel_watch',
+        onChange: () => {
+          this.pushTo('novel_watch');
+        }
+      }),
       // 小说
       new CustomItemInfo({
         symbol: !appSettings.novel_mode ? $r('sys.symbol.list_book') : $r('sys.symbol.bookmark_picture'),
