@@ -47,6 +47,18 @@ export default class IllustHistoryInfo {
   accessTime: number = 0
 
   /**
+   * 作者用户 ID（AutoTable 自动迁移加列；旧记录为 0，不参与黑名单过滤）
+   */
+  @Column({ name: 'user_id', type: 'INTEGER', defaultValue: 0 })
+  userId: number = 0
+
+  /**
+   * 标签名（逗号分隔，AutoTable 自动迁移加列；用于屏蔽关键词过滤与 AI 角标判断）
+   */
+  @Column({ name: 'tags_str', type: 'TEXT', defaultValue: '' })
+  tagsStr: string = ''
+
+  /**
    * 构造函数
    * @param pid 插画 ID（必填）
    * @param title 插画标题（可选，默认空字符串）

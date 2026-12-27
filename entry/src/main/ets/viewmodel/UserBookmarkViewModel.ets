@@ -4,6 +4,7 @@ import { createLogger } from '../common/utils/Logger';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { pixiv } from '../services/PixivService';
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
+import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
 
 const logger = createLogger('UserBookmarkViewModel')
 
@@ -27,6 +28,24 @@ export class UserBookmarkViewModel implements IIllustSwiperProvider {
 
   get hasMore(): boolean {
     return !!this.nextUrl;
+  }
+
+  /** 内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
+  flowScroller: Scroller = new Scroller();
+  // 瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
+  flowVisStart: number = 0;
+  flowVisEnd: number = -1;
+
+  recordFlowVisibleRange(start: number, end: number) {
+    this.flowVisStart = start;
+    this.flowVisEnd = end;
+  }
+
+  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
+  onLastViewed(id: number) {
+    const idx = this.bookmarks.findIndex(i => i.id === id);
+    if (idx < 0) return;
+    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd);
   }
 
   async loadMore(): Promise<void> {

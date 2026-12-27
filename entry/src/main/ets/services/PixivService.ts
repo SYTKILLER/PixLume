@@ -244,7 +244,11 @@ export class PixivService {
       const hitAgain = this.relatedCache.get(cacheKey);
       if (hitAgain) return hitAgain;
       const data = await this.data.getRelatedIllusts(illust_id, nextUrl);
-      this.touchCache(this.relatedCache, cacheKey, data, PixivService.RELATED_CACHE_MAX);
+      // 空结果不写缓存：pixiv 对刚发布的作品暂不返回相关推荐，
+      // 缓存空结果会让本会话内即使服务端稍后生成了推荐也不再重取
+      if ((data.illusts || []).length > 0) {
+        this.touchCache(this.relatedCache, cacheKey, data, PixivService.RELATED_CACHE_MAX);
+      }
       return data;
     } finally {
       this.detailGate.release();

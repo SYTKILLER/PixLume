@@ -128,6 +128,30 @@ struct AppData {
         }
       }),
 
+      // 黑名单数据（拉黑作者）
+      new CustomItemInfo({ id: 'blacklist_data', title: '黑名单数据', type: ItemActionType.GROUP }),
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.doc_text_badge_arrow_up'),
+        title: `${exportStr}黑名单数据`,
+        type: ItemActionType.ROUTER,
+        id: 'export_bl',
+        onChange: () => { appDataVM.exportBlacklist() }
+      }),
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.arrow_down_layer'),
+        title: `${importStr}黑名单数据`,
+        type: ItemActionType.ROUTER,
+        id: 'import_bl',
+        onChange: () => {
+          toastUtil.showAlertDialog({
+            title: importConfirmStr,
+            message: `导入将合并黑名单记录，是否继续？`,
+            primaryButton: { value: importStr, action: () => appDataVM.importBlacklist() },
+            secondaryButton: { value: $r('app.string.cancel'), action: () => {} }
+          });
+        }
+      }),
+
       // 偏好设置
       new CustomItemInfo({ id: 'app_settings', title: $r('app.string.preference'), type: ItemActionType.GROUP }),
       new CustomItemInfo({

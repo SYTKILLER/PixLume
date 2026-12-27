@@ -31,6 +31,12 @@ export struct Rank {
     if (!rankVM.isEmptyConfig) {
       rankVM.ensureFirstLoad()
     }
+    // 注册 Swiper 控制器：详情页返回跨分类定位时联动翻页
+    rankVM.pageSwiperController = this.swiperController
+  }
+
+  aboutToDisappear(): void {
+    rankVM.pageSwiperController = undefined
   }
 
   build() {
@@ -176,7 +182,11 @@ export struct Rank {
         WaterFlowView({
           contentEndOffset: PixState.FloatTabBarListAvoid,
           illustList: rankVM.getPageData(mode).illusts,
+          scroller: rankVM.flowScroller(mode),
           onCardClick: (illust) => { rankVM.handleIllustClick(illust); },
+          onVisibleRange: (start: number, end: number) => {
+            rankVM.setFlowVisibleRange(mode, start, end)
+          },
           onReachEnd: () => { rankVM.loadMore(mode); }
         }).transition(animation.modeSwitchTransition())
       }

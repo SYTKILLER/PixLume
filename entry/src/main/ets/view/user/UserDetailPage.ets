@@ -9,6 +9,7 @@ import { NovelListView } from "../../components/NovelListView";
 import { NaviContainer } from "../../components/NaviContainer";
 import { ShareUtil } from "../../common/utils/ShareUtil";
 import { toastUtil } from "../../common/utils/ToastUtils";
+import { userBlacklistService } from "../../common/utils/UserBlacklistService";
 
 
 @Builder
@@ -27,6 +28,8 @@ struct UserDetail {
   @Local showFollowMenu: boolean = false;
   // 是否本人主页（个人主页复用本页）：隐藏关注按钮
   @Local isSelf: boolean = false;
+  // 作者是否已拉黑（显示横幅与解除入口，长按菜单项同步切换）
+  @Local isAuthorBlocked: boolean = false;
   @Local uDV: UserDetailViewModel =  new UserDetailViewModel()
   // 路由参数兜底的用户 id：详情未加载完成时分享用
   private authorId: number = 0;
@@ -45,6 +48,30 @@ struct UserDetail {
    */
   private get shortTabContentMinHeight(): number {
     return PixState.windowHeight - PixState.topRectHeight - 130
+  }
+
+  /** 拉黑作者：除收藏页外全站不再展示该作者作品 */
+  private async doBlacklist() {
+    const user = this.uDV.userData?.user ?? this.uDV.preUserData;
+    const userId = user?.id ?? this.authorId;
+    if (!userId) {
+      toastUtil.showToast({ message: '作者信息未加载，请稍后重试' });
+      return;
+    }
+    const ok = await userBlacklistService.add(userId, user?.name ?? '', user?.profile_image_urls?.medium ?? '');
+    this.isAuthorBlocked = true;
+    toastUtil.showToast({ message: ok ? `已将 ${user?.name ?? ''} 加入黑名单` : '该作者已在黑名单中' });
+  }
+
+  /** 解除拉黑 */
+  private async doUnblacklist() {
+    const userId = this.uDV.userData?.user?.id ?? this.uDV.preUserData?.id ?? this.authorId;
+    if (!userId) {
+      return;
+    }
+    await userBlacklistService.removeById(userId);
+    this.isAuthorBlocked = false;
+    toastUtil.showToast({ message: `已将 ${this.uDV.userData?.user?.name ?? ''} 移出黑名单` });
   }
 
   /** 顶栏右上角：分享按钮（画师主页链接文本分享） */
@@ -76,6 +103,7 @@ struct UserDetail {
         const params: UserDetailParams = ctx?.pathInfo?.param as UserDetailParams
         this.isSelf = !!params && PixState.currentUser?.id === params.id
         this.authorId = params?.id ?? 0
+        this.isAuthorBlocked = userBlacklistService.isBlocked(this.authorId)
         this.uDV.onReady(ctx, params)
       }
     })
@@ -84,7 +112,7 @@ struct UserDetail {
   @Builder
   Content() {
     // 主内容滚动区域
-    List() {
+    List({ scroller: this.uDV.listScroller }) {
       // 顶部背景 & 用户信息卡片
       ListItem() {
         this.UserHeader()
@@ -113,8 +141,12 @@ struct UserDetail {
               contentEndOffset: PixState.bottomRectHeight === 0 ? PixState.PageMarginValue : PixState.bottomRectHeight,
               nestedScroll: this.uDV.nestedScrollOptions,
               illustList: this.uDV.currentIllustList,
+              scroller: this.uDV.flowScroller,
               onCardClick: (illust) => {
                 this.uDV.handleIllustClick(illust)
+              },
+              onVisibleRange: (start: number, end: number) => {
+                this.uDV.recordFlowVisibleRange(start, end)
               },
               onReachEnd: () => {
                 this.uDV.loadMoreCurrentData()
@@ -210,6 +242,27 @@ struct UserDetail {
             this.uDV.setFollowState('unfollow');
           })
       }
+      // 黑名单操作（红色禁止符号；Menu 仅允许 MenuItem 子组件，不加分隔线）
+      if (!this.isAuthorBlocked) {
+        MenuItem({
+          content: '拉黑作者',
+          symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.nosign')).fontColor(['#FF3B30'])
+        })
+          .contentFontColor('#FF3B30')
+          .onClick(() => {
+            this.showFollowMenu = false;
+            this.doBlacklist();
+          })
+      } else {
+        MenuItem({
+          content: '解除拉黑',
+          symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.nosign')).fontColor([$r('sys.color.font_secondary')])
+        })
+          .onClick(() => {
+            this.showFollowMenu = false;
+            this.doUnblacklist();
+          })
+      }
     }
   }
 
@@ -261,6 +314,28 @@ struct UserDetail {
         Text(`ID: ${this.uDV.userData?.user.id || this.uDV.preUserData?.id || ''}`)
           .fontSize(12)
           .fontColor($r('sys.color.font_tertiary'))
+        // 已拉黑横幅：红色禁止符号 + 解除入口（作品仅在收藏页可见）
+        if (this.isAuthorBlocked) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.nosign'))
+              .fontSize(12)
+              .fontColor(['#FF3B30'])
+            Text('该作者已拉黑，作品仅收藏页可见')
+              .fontSize(12)
+              .fontColor('#FF3B30')
+              .layoutWeight(1)
+            Text('解除')
+              .fontSize(12)
+              .fontColor(PixState.currentThemeColor)
+              .onClick(() => {
+                this.doUnblacklist()
+              })
+          }
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(10)
+          .backgroundColor('#1AFF3B30')
+          .width('100%')
+        }
         // 简介
         Text(this.uDV.userData?.user.comment || (this.uDV.isDetailLoading ? $r('app.string.loading_info') : $r('app.string.no_comment')))
           .fontSize(14)

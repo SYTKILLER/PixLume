@@ -14,6 +14,7 @@ import { appSettings } from '../common/entity/SettingsModel';
 import { bookmarkState } from '../common/entity/BookmarkState';
 import { ImageUtils } from '../common/utils/ImageUtils';
 import { historyVM } from './HistoryViewModel';
+import { tagCollectionService } from '../common/utils/TagCollectionService';
 
 
 const logger = createLogger('IllustDetailViewModel')
@@ -85,6 +86,11 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
     }
   }
 
+  /** 当前详情是否命中屏蔽词（屏蔽作品不加载相关推荐） */
+  private isCurrentBlocked(): boolean {
+    return tagCollectionService.hasBlockedTag(this.detailData?.tags);
+  }
+
   async loadIllustDetail(id: number) {
     this.isDetailLoading = true;
     this.detailLoadFailed = false;
@@ -99,6 +105,11 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
           this.syncFollowDetail(this.detailData.user.id);
         }
         this.isBookmarked = !!this.detailData.is_bookmarked;
+        // 竞态兜底：纯 ID 直跳屏蔽作品时，相关推荐请求可能已先行发出，详情就绪后清空
+        if (this.isCurrentBlocked()) {
+          this.relatedIllusts = [];
+          this.nextRelatedUrl = null;
+        }
       }
       logger.debug(`>>> 详情加载完毕, 图片: ${JSON.stringify(this.imageList.map(image => image.medium))}`);
     } catch (e) {
@@ -119,11 +130,15 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
     if (this.isLoadingMoreRelated) return;
     // 必须至少传一个
     if (!id && !nextUrl) return;
+    // 屏蔽作品不加载相关推荐
+    if (this.isCurrentBlocked()) return;
 
     this.isLoadingMoreRelated = true;
     try {
       // 统一调用改造后的 Service 方法
       const data = await pixiv.getRelatedIllusts(id || 0, nextUrl);
+      // 等待期间详情加载完成且命中屏蔽词：丢弃结果
+      if (this.isCurrentBlocked()) return;
       const newIllusts = data.illusts || [];
 
       if (nextUrl) {
@@ -382,7 +397,9 @@ export async function recordIllustViewHistory(id: number): Promise<void> {
       detail.id.toString(),
       detail.title,
       // 使用详情接口返回的更高质量的图作为历史记录封面
-      ImageUtils.getImageUrlByQuality(detail.image_urls, appSettings.image_preview_quality)
+      ImageUtils.getImageUrlByQuality(detail.image_urls, appSettings.image_preview_quality),
+      detail.user?.id || 0,
+      detail.tags?.map(t => t.name).join(',') || ''
     );
   } catch (e) {
     logger.debug(`recordIllustViewHistory failed: ${JSON.stringify(e)}`);

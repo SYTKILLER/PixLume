@@ -334,7 +334,8 @@ export class TagCollectionService {
   }
 
   /**
-   * 过滤插画列表（获取阶段屏蔽）
+   * 过滤插画列表（获取阶段移除命中屏蔽词的作品，列表中不可见；
+   * 占位提示仅出现在详情页图片区，便于通过标签菜单继续管理屏蔽词）
    */
   filterIllusts(illusts: PixivIllust[]): PixivIllust[] {
     if (this.blockedSet.size === 0) {
@@ -344,7 +345,7 @@ export class TagCollectionService {
   }
 
   /**
-   * 过滤小说列表（获取阶段屏蔽）
+   * 过滤小说列表（获取阶段移除命中屏蔽词的作品）
    */
   filterNovels(novels: PixivNovel[]): PixivNovel[] {
     if (this.blockedSet.size === 0) {

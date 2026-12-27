@@ -113,6 +113,8 @@ export struct Trend {
 
   aboutToAppear(): void {
     trendVM.onReady();
+    // 注册 Swiper 控制器：详情页返回跨筛选页定位时联动翻页
+    trendVM.pageSwiperController = this.swiperController;
     // 骨架屏闪烁动画
     this.intervalId = setInterval(() => {
       this.skeletonOpacity = this.skeletonOpacity === 1 ? 0.4 : 1;
@@ -121,6 +123,7 @@ export struct Trend {
 
   aboutToDisappear(): void {
     trendVM.onDisappear();
+    trendVM.pageSwiperController = undefined;
     if (this.intervalId !== -1) clearInterval(this.intervalId);
   }
 
@@ -166,7 +169,11 @@ struct TrendFilterPage {
           WaterFlowView({
             contentEndOffset: PixState.FloatTabBarListAvoid,
             illustList: trendVM.illustPage(this.index).illusts,
+            scroller: trendVM.flowScroller(this.index),
             onCardClick: (illust: PixivIllust) => { trendVM.handleIllustClick(illust); },
+            onVisibleRange: (start: number, end: number) => {
+              trendVM.setFlowVisibleRange(this.index, start, end)
+            },
             onReachEnd: () => { trendVM.loadMore(); }
           })
         }

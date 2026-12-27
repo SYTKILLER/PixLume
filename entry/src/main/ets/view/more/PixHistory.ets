@@ -9,6 +9,7 @@ import NovelHistoryInfo from "../../common/entity/NovelHistoryInfo"
 import { DetailPageParams } from "../../common/entity/DetailEntity"
 import { toastUtil } from "../../common/utils/ToastUtils"
 import { appSettings } from "../../common/entity/SettingsModel"
+import { isAITagStr } from "../../common/utils/IllustUtils"
 import { ResourceUtils } from "../../common/utils/ResourceUtil"
 import { EditBottomBar, EmptyStateView } from "../../components/CommonWidgets"
 
@@ -97,7 +98,7 @@ struct PixHistory {
       ForEach(this.dVM.displayList, (item: IllustHistoryInfo) => {
         FlowItem() {
           Stack({ alignContent: Alignment.TopStart }) {
-            PixivImageComponent({ showHTips: false, showAISign: false, imageUrl: item.coverUrl, imageObjectFit: ImageFit.Auto, imageBorder: { radius: 16 } })
+            PixivImageComponent({ showHTips: false, showAISign: isAITagStr(item.tagsStr), imageUrl: item.coverUrl, imageObjectFit: ImageFit.Auto, imageBorder: { radius: 16 } })
               .foregroundColor(this.dVM.isEditMode ? this.dVM.isSelected(item.id!!) ? $r('app.color.brand_weak') : '#22000000' : undefined)
             if (this.dVM.isEditMode) {
               Checkbox().select(this.dVM.isSelected(item.id!!)).shape(CheckBoxShape.CIRCLE).margin({ top: 8, left: 8 }).hitTestBehavior(HitTestMode.None)

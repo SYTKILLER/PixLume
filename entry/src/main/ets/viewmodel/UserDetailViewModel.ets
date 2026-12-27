@@ -5,6 +5,7 @@ import { createLogger } from '../common/utils/Logger';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { pixiv } from '../services/PixivService';
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
+import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
 
 const logger = createLogger('UserDetailViewModel')
 
@@ -46,6 +47,18 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
   private hasLoadedIllusts: boolean = false;
   private hasLoadedMangas: boolean = false;
   private hasLoadedNovels: boolean = false;
+
+  // 外层 List 滚动器（页头 + 内容区）与内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品
+  listScroller: Scroller = new Scroller();
+  flowScroller: Scroller = new Scroller();
+  // 瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
+  flowVisStart: number = 0;
+  flowVisEnd: number = -1;
+
+  recordFlowVisibleRange(start: number, end: number) {
+    this.flowVisStart = start;
+    this.flowVisEnd = end;
+  }
 
   // 嵌套滚动配置
   get nestedScrollOptions(): NestedScrollOptions {
@@ -317,6 +330,30 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
     };
     // 执行跳转
     PixState.pageStack.pushPathByName('illust_detail', params, true);
+  }
+
+  /** 详情页返回时定位到最后浏览的作品：必要时切回插画/漫画 tab，先滚外层 List 到内容区，再滚内层瀑布流 */
+  onLastViewed(id: number) {
+    let idx = this.userIllusts.findIndex(i => i.id === id);
+    let targetTab = 0;
+    if (idx < 0) {
+      idx = this.userMangas.findIndex(i => i.id === id);
+      targetTab = 1;
+    }
+    if (idx < 0) return;
+    if (this.tabIndex === targetTab) {
+      this.restoreLastViewedPosition(idx);
+    } else {
+      // 切 tab 会更换数据源，等下一帧布局完成后再定位
+      this.handleTabChange(targetTab);
+      setTimeout((): void => this.restoreLastViewedPosition(idx), 50);
+    }
+  }
+
+  private restoreLastViewedPosition(idx: number) {
+    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd, () => {
+      this.listScroller.scrollToIndex(1, false); // 外层 List：0 用户信息 / 1 内容区
+    });
   }
 
   async loadMoreCurrentData() {

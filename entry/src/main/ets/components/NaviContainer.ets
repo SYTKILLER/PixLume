@@ -81,6 +81,10 @@ export struct NaviContainer {
     .onBackPressed(() => {
       return this.onBackPressed()
     })
+    // NavDestination 销毁（pop 完成）时向外转发，供页面做返回清理（详情页回传最后浏览位置等）
+    .onDisAppear(() => {
+      this.onNaviDisAppear()
+    })
     .onKeyEvent((event: KeyEvent) => {
       if (event.type === KeyType.Down) {
         if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {

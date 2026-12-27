@@ -23,6 +23,7 @@ import { createLogger } from "../common/utils/Logger";
 import { CommentPanel } from "./CommentPanel";
 import { toastUtil } from "../common/utils/ToastUtils";
 import { tagCollectionVM } from "../viewmodel/TagCollectionVM";
+import { isAIIllust } from "../common/utils/IllustUtils";
 import { EmptyStateView } from "../components/CommonWidgets";
 import { SymbolGlyphModifier } from "@kit.ArkUI";
 import { ShareUtil } from "../common/utils/ShareUtil";
@@ -105,6 +106,11 @@ struct IllustDetail {
         return false
       },
       onNaviDisAppear: () => {
+        // 返回来源列表页前，把最后浏览的作品 id 回调给数据源（列表页据此自动滚动定位；
+        // pop 转场完成后才触发，避开长图转场动画期间列表移动导致动画终点错位）
+        const lastId = this.currentDetailId();
+        logger.info(`DetailDisAppear provider=${!!this.swiperProvider} lastId=${lastId}`);
+        this.swiperProvider?.onLastViewed?.(lastId);
         homeViewModel.restoreIllustVisibility();
         SnapShotUtils.clear();
       }
@@ -330,6 +336,11 @@ struct IllustDetailContent {
     return tagCollectionVM.blockedNamesIn(this.iDV.detailData?.tags);
   }
 
+  /** 当前作品是否命中屏蔽词（详情页仅图片区显示占位，其余内容正常展示，便于通过标签菜单继续管理屏蔽词） */
+  private isBlockedWork(): boolean {
+    return tagCollectionVM.hasBlockedTags(this.iDV.detailData?.tags);
+  }
+
   /** 动图播放器的宽高比（取作品原始宽高；无有效值时由预览图自适应撑起） */
   private ugoiraAspectRatio(): number | undefined {
     const detail = this.iDV.detailData;
@@ -410,26 +421,21 @@ struct IllustDetailContent {
     // 详情未加载成功：显示加载中或失败重试占位
     if (!this.iDV.detailData) {
       this.DetailPlaceholder()
-    } else if (tagCollectionVM.hasBlockedTags(this.iDV.detailData.tags)) {
-      // 屏蔽兜底：从列表过滤覆盖不到的入口（评论、用户页等）直接打开时，整页占位
-      Column() {
-        EmptyStateView({
-          icon: $r('sys.symbol.exclamationmark_shield_fill'),
-          message: `该作品包含已屏蔽的关键词：${this.blockedTagNames().join('、')}`,
-          actionText: '取消屏蔽',
-          onAction: () => {
-            tagCollectionVM.removeBlockedNames(this.blockedTagNames());
-          }
-        })
-      }
-      .width('100%')
-      .height('100%')
-      .justifyContent(FlexAlign.Center)
     } else {
       Stack({ alignContent: 8 - PixState.buttonPosition }) {
       Row() {
         List({ space: 10 }) {
-          if (this.iDV.isUgoira) {
+          if (this.isBlockedWork()) {
+            // 命中屏蔽词：仅图片区域显示屏蔽提示占位（红色禁止符号），
+            // 标题/标签/作者等正常展示，占位随屏蔽词增删即时刷新（取消全部屏蔽词后图片恢复加载）
+            ListItem() {
+              PixivImageComponent({
+                imageUrl: '',
+                imageAspectRatio: this.ugoiraAspectRatio(),
+                blockedTags: this.blockedTagNames()
+              })
+            }
+          } else if (this.iDV.isUgoira) {
             // 动图：播放器替代静态图片列表（ugoira 恒为单图，不进全屏查看器）
             ListItem() {
               UgoiraPlayer({
@@ -600,9 +606,11 @@ struct IllustDetailContent {
     ListItem() {
       this.Comment()
     }
-    // 相关推荐
-    ListItem() {
-      this.RelatedSection()
+    // 相关推荐（屏蔽作品不加载也不展示该区块）
+    if (!this.isBlockedWork()) {
+      ListItem() {
+        this.RelatedSection()
+      }
     }
   }
 
@@ -773,7 +781,10 @@ struct IllustDetailContent {
             PixivImageComponent({
               imageUrl: item.image_urls.square_medium,
               imageAspectRatio: 1,
-              imageBorder: { radius: UIConstants.RADIUS_ITEM }
+              imageBorder: { radius: UIConstants.RADIUS_ITEM },
+              // AI 角标 / 页数角标：与瀑布流卡片保持一致（屏蔽词作品已在数据层移除）
+              showAISign: isAIIllust(item),
+              pageCount: item.page_count
             })
           }
           .onClick(() => {

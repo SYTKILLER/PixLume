@@ -91,6 +91,17 @@ export struct More {
           this.pushTo('keyword_manager');
         }
       }),
+      // 黑名单（拉黑作者：除收藏页外全站不展示其作品）
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.nosign'),
+        iconBg: '#FF3B30',
+        title: '黑名单',
+        type: ItemActionType.ROUTER_BLANK,
+        id: 'blacklist',
+        onChange: () => {
+          this.pushTo('blacklist');
+        }
+      }),
       // 应用数据
       new CustomItemInfo({
         symbol: $r('sys.symbol.folder_circle'),

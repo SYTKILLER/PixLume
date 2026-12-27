@@ -12,6 +12,7 @@ import { networkModeManager } from '../network/NetworkModeManager';
 import { preferenceUtil } from '../persistence/PreferenceUtil';
 import { kvDbUtil } from '../KVdbUtil';
 import { tagCollectionService } from '../TagCollectionService';
+import { userBlacklistService } from '../UserBlacklistService';
 import { createLogger } from '../Logger';
 
 const logger = createLogger('WidgetService')
@@ -105,6 +106,8 @@ export class WidgetService {
     await kvDbUtil.initKVManager(context, 'pixlume')
     // 屏蔽词过滤依赖（PixivData.fetchListWithFilter 内部会 await ready）
     tagCollectionService.init(context)
+    // 黑名单过滤同管线依赖
+    userBlacklistService.init(context)
     await appSettings.load()
     // 与 EntryAbility 相同：安装 RCP 适配器，直连模式下按静态 DNS 规则解析 pixiv 域名
     axios.defaults.adapter = rcpAdapter

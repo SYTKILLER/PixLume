@@ -1,4 +1,5 @@
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
+import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
 import SearchHistoryInfo from '../common/entity/SearchHistoryInfo';
 import { generateSuggestions, SuggestionItem } from '../common/entity/SearchSuggestion';
 import { PixState, _PixState } from '../entryability/AppState';
@@ -118,6 +119,24 @@ export class SearchViewModel implements IIllustSwiperProvider {
   }
   get isLoading(): boolean { return this.isLoadingMore; }
   async loadMore(): Promise<void> { await this.loadMoreSearchResult(); }
+
+  /** 内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
+  flowScroller: Scroller = new Scroller();
+  // 瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
+  flowVisStart: number = 0;
+  flowVisEnd: number = -1;
+
+  recordFlowVisibleRange(start: number, end: number) {
+    this.flowVisStart = start;
+    this.flowVisEnd = end;
+  }
+
+  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
+  onLastViewed(id: number) {
+    const idx = this.resultIllusts.findIndex(i => i.id === id);
+    if (idx < 0) return;
+    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd);
+  }
 
   /**
    * 重置搜索状态
@@ -353,13 +372,13 @@ export class SearchViewModel implements IIllustSwiperProvider {
    */
   async handleSearchInput(input: string, type: 'illust' | 'user' | 'novel' = 'illust', force = false) {
     const text = input.trim();
-    // 存数据库
+    if (!text) return;
+    // 存数据库（空关键词已在上方拦截，避免历史库写入空行）
     const currentMode = appSettings.novel_mode ? 'novel' : 'illust';
     this.getDB().saveOrUpdate(text, currentMode).then(async () => {
       const values = await this.getDB().queryByMode(currentMode)
       this.searchHistory = values
     })
-    if (!text) return;
     // 判断是否为纯数字（作品 ID 或用户 ID）
     const isNumber = /^\d+$/.test(text);
     if (isNumber) {

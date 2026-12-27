@@ -13,6 +13,8 @@ import SearchHistoryInfo from '../common/entity/SearchHistoryInfo';
 import DownloadRecordInfo from '../common/entity/DownloadRecordInfo';
 import TagCollectionInfo from '../common/entity/TagCollectionInfo';
 import { tagCollectionService } from '../common/utils/TagCollectionService';
+import { userBlacklistService } from '../common/utils/UserBlacklistService';
+import UserBlacklistInfo from '../common/entity/UserBlacklistInfo';
 import { util } from '@kit.ArkTS';
 
 const logger = createLogger('AppDataViewModel');
@@ -23,6 +25,7 @@ interface ImportDataStructure {
   searchHistory?: Array<SearchHistoryInfo>;
   downloadRecords?: Array<DownloadRecordInfo>;
   keywords?: Array<TagCollectionInfo>;
+  blacklist?: Array<UserBlacklistInfo>;
   settings?: AppSettings;
 }
 
@@ -246,6 +249,28 @@ export class AppDataViewModel {
     if (data?.keywords && Array.isArray(data.keywords)) {
       const summary = await tagCollectionService.importRecords(data.keywords);
       toastUtil.showToast({ message: `导入完成：新增 ${summary.added} 条，更新 ${summary.updated} 条` });
+    } else {
+      toastUtil.showToast({ message: '文件格式不正确' });
+    }
+  }
+
+  // 黑名单（拉黑作者）
+  async exportBlacklist() {
+    await userBlacklistService.ready();
+    // 浅拷贝一份再导出，避免直接序列化服务的内部缓存数组
+    const data = userBlacklistService.getRecords().map((r): UserBlacklistInfo => {
+      const item = new UserBlacklistInfo(r.userId, r.name, r.avatarUrl);
+      item.createTime = r.createTime;
+      return item;
+    });
+    await this.saveFile({ blacklist: data } as Partial<ImportDataStructure>, `PixLume_黑名单数据_${this.getDateStr()}.json`);
+  }
+
+  async importBlacklist() {
+    const data = await this.pickAndReadFile();
+    if (data?.blacklist && Array.isArray(data.blacklist)) {
+      const summary = await userBlacklistService.importRecords(data.blacklist);
+      toastUtil.showToast({ message: `导入完成：新增 ${summary.added} 条，跳过 ${summary.skipped} 条` });
     } else {
       toastUtil.showToast({ message: '文件格式不正确' });
     }

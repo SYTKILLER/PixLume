@@ -9,6 +9,7 @@ import { curves } from "@kit.ArkUI";
 import { DetailPageParams } from "../common/entity/DetailEntity";
 import SearchHistoryInfo from "../common/entity/SearchHistoryInfo";
 import { appSettings } from "../common/entity/SettingsModel";
+import { isAIIllust } from "../common/utils/IllustUtils";
 import { KeywordView } from "../viewmodel/TagCollectionVM";
 
 // 搜索历史胶囊圆角
@@ -247,7 +248,9 @@ export struct SearchContent {
                         imageUrl: item.illust.image_urls.square_medium,
                         imageAspectRatio: 1,
                         imageBorder: { radius: 12 },
-                        needMask: true
+                        needMask: true,
+                        showAISign: isAIIllust(item.illust),
+                        pageCount: item.illust.page_count
                       })
                       // 标签名
                       Text() {

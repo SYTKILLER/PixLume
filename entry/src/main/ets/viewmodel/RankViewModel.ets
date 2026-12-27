@@ -6,6 +6,7 @@ import { toastUtil } from '../common/utils/ToastUtils';
 import { FunctionConstants } from '../common/constants/FunctionConstants';
 import { RankTab } from '../common/entity/RankModel';
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
+import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
 import { PixState } from '../entryability/AppState';
 
 const logger = createLogger('RankVM');
@@ -280,6 +281,55 @@ export class RankViewModel implements IIllustSwiperProvider {
       illust: illust.user ? illust : undefined
     };
     PixState.pageStack.pushPathByName('illust_detail', params, true);
+  }
+
+  // --- 详情页返回定位 ---
+  /** 各分类瀑布流滚动器（key=分类 mode）：详情页返回时自动定位到最后浏览的作品 */
+  private flowScrollers: Map<string, Scroller> = new Map();
+  /** 各分类瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断 */
+  private flowVisRanges: Map<string, number[]> = new Map();
+  /** 页面注册的 Swiper 控制器：跨分类定位时联动翻页 */
+  pageSwiperController?: SwiperController;
+
+  flowScroller(mode: string): Scroller {
+    let scroller = this.flowScrollers.get(mode);
+    if (!scroller) {
+      scroller = new Scroller();
+      this.flowScrollers.set(mode, scroller);
+    }
+    return scroller;
+  }
+
+  setFlowVisibleRange(mode: string, start: number, end: number) {
+    this.flowVisRanges.set(mode, [start, end]);
+  }
+
+  private rangeOf(mode: string): number[] {
+    return this.flowVisRanges.get(mode) ?? [0, -1];
+  }
+
+  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
+  onLastViewed(id: number) {
+    if (appSettings.novel_mode) return; // 详情 Swiper 联动仅存在于插画模式
+    const tabs = this.activeTabs;
+    for (let t = 0; t < tabs.length; t++) {
+      const mode = tabs[t].key;
+      const idx = this.getPageData(mode).illusts.findIndex(i => i.id === id);
+      if (idx < 0) continue;
+      if (mode !== this.currentMode) {
+        this.changeMode(mode);
+        this.pageSwiperController?.changeIndex(t);
+        // Swiper cachedCount(1) 下远端分类页未挂载，等翻页落定、目标页 WaterFlowView 挂载后再定位
+        setTimeout((): void => {
+          const range = this.rangeOf(mode);
+          scrollFlowToLastViewed(this.flowScroller(mode), idx, range[0], range[1]);
+        }, 300);
+      } else {
+        const range = this.rangeOf(mode);
+        scrollFlowToLastViewed(this.flowScroller(mode), idx, range[0], range[1]);
+      }
+      return;
+    }
   }
 
   // 小说点击逻辑

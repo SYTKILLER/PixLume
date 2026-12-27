@@ -6,6 +6,7 @@ import { PixivImageComponent } from "./PixivImage"
 import { ConfigurationConstant } from "@kit.AbilityKit"
 import { UserItem } from "./UserItem"
 import { appSettings, UISettings } from "../common/entity/SettingsModel"
+import { isAIIllust } from "../common/utils/IllustUtils"
 
 
 const logger = createLogger('UserListView')
@@ -36,6 +37,8 @@ export struct UserListView {
                 imageObjectFit: ImageFit.Auto,
                 imageAspectRatio: 1,
                 needClick: true,
+                showAISign: userPre.illusts?.[0] ? isAIIllust(userPre.illusts[0]) : false,
+                pageCount: userPre.illusts?.[0]?.page_count ?? 0,
                 onImageClick: () => {
                   if (!userPre.illusts?.[0]) return
                   this.onImageClick(userPre.illusts?.[0])
@@ -46,6 +49,8 @@ export struct UserListView {
                 imageObjectFit: ImageFit.Auto,
                 imageAspectRatio: 1,
                 needClick: true,
+                showAISign: userPre.illusts?.[1] ? isAIIllust(userPre.illusts[1]) : false,
+                pageCount: userPre.illusts?.[1]?.page_count ?? 0,
                 onImageClick: () => {
                   if (!userPre.illusts?.[1]) return
                   this.onImageClick(userPre.illusts?.[1])
@@ -56,6 +61,8 @@ export struct UserListView {
                 imageObjectFit: ImageFit.Auto,
                 imageAspectRatio: 1,
                 needClick: true,
+                showAISign: userPre.illusts?.[2] ? isAIIllust(userPre.illusts[2]) : false,
+                pageCount: userPre.illusts?.[2]?.page_count ?? 0,
                 onImageClick: () => {
                   if (!userPre.illusts?.[2]) return
                   this.onImageClick(userPre.illusts?.[2])

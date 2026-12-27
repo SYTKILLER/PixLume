@@ -51,6 +51,11 @@
       "buildFunction": "KeywordManagerPageBuilder"
     },
     {
+      "name": "blacklist",
+      "pageSourceFile": "src/main/ets/view/more/BlacklistPage.ets",
+      "buildFunction": "BlacklistPageBuilder"
+    },
+    {
       "name": "user_accounts",
       "pageSourceFile": "src/main/ets/view/user/UserAccounts.ets",
       "buildFunction": "UserAccountsBuilder"

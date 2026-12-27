@@ -8,6 +8,7 @@ import { appSettings } from "../common/entity/SettingsModel"
 import { bookmarkState } from "../common/entity/BookmarkState"
 import { ImageUtils } from '../common/utils/ImageUtils';
 import { FunctionConstants } from "../common/constants/FunctionConstants"
+import { isAIIllust, isUgoiraIllust } from "../common/utils/IllustUtils"
 import { EmptyStateView } from "./CommonWidgets"
 
 const logger = createLogger('WaterFlowView')
@@ -32,10 +33,12 @@ export struct WaterFlowView {
 
   @Event onCardClick: (illust: PixivIllust) => void
   @Event onReachEnd: () => void
+  /** 可视区索引范围回调（onScrollIndex 转发）：详情页返回定位的"目标仍在页面内"跳过判断 */
+  @Event onVisibleRange: (start: number, end: number) => void = (_start: number, _end: number) => {}
 
   build() {
     Stack() {
-      WaterFlow() {
+      WaterFlow({ scroller: this.scroller }) {
         ForEach(this.illustList, (illust: PixivIllust) => {
           FlowItem() {
             PixivImageComponent({
@@ -45,6 +48,8 @@ export struct WaterFlowView {
               imageUrl: ImageUtils.getImageUrlByQuality(illust.image_urls, appSettings.image_preview_quality),
               imageObjectFit: ImageFit.Auto,
               imageBorder: { radius: 16 },
+              // 页数角标（命中屏蔽词的作品已在数据层移除，不会进入列表）
+              pageCount: illust.page_count,
             })
               .id(CardUtil.getFlowItemIdByIndex(illust.id))
               .overlay(this.BookmarkBadge(illust), { align: Alignment.BottomEnd })
@@ -72,6 +77,9 @@ export struct WaterFlowView {
       .onReachEnd(() => {
         logger.debug('滚动到瀑布流底部，开始加载更多');
         this.onReachEnd()
+      })
+      .onScrollIndex((start: number, end: number) => {
+        this.onVisibleRange(start, end)
       })
 
       if (this.emptyText !== undefined && this.illustList.length === 0) {
@@ -108,26 +116,4 @@ function showHTips(illust: PixivIllust): boolean {
   if (!illust.tags || illust.tags.length === 0) return false;
   const aiTagNames = FunctionConstants.R18_TAG;
   return illust.tags.some(tag => aiTagNames.includes(tag.name))
-}
-
-/**
- * 判断插画是否为动图（ugoira）作品
- */
-export function isUgoiraIllust(illust: PixivIllust): boolean {
-  return illust.type === 'ugoira';
-}
-
-/**
- * 判断插画是否为 AI 作品
- * @param illust 插画对象
- * @returns true 表示是 AI 作品
- */
-export function isAIIllust(illust: PixivIllust): boolean {
-  const aiType = (illust as PixivIllust).illust_ai_type;
-  if (aiType === 2 || aiType === 3) {
-    return true;
-  }
-  if (!illust.tags || illust.tags.length === 0) return false;
-  const aiTagNames = FunctionConstants.AI_TAG;
-  return illust.tags.some(tag => aiTagNames.includes(tag.name));
 }

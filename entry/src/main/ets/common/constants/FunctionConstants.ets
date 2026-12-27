@@ -6,8 +6,7 @@ export class FunctionConstants {
   // 常见 R18 标签黑名单
   static R18_TAG: string[] = ['R-18AI', 'R-18', 'R-18G', '全裸', ]
 
-  // 常见 AI 标签黑名单
-  static AI_TAG: string[] = ['AI生成', 'AI-assisted', 'AI-generated', 'NovelAI', 'R-18AI', 'AI作品']
+  // 常见 AI 标签黑名单已迁移至 common/utils/IllustUtils.ts（AI_TAG_NAMES，服务层与 UI 共用）
 
   // 排行榜所有可选项目定义
   static ILLUST_RANK_MODES: Record<string, string> = {

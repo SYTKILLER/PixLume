@@ -30,6 +30,9 @@ import {
 import { PixivAuth } from './PixivAuth';
 import { createLogger } from '../common/utils/Logger';
 import { tagCollectionService } from '../common/utils/TagCollectionService';
+import { userBlacklistService } from '../common/utils/UserBlacklistService';
+import { blockSettings } from '../common/utils/BlockSettings';
+import { isAIIllust, isAINovel } from '../common/utils/IllustUtils';
 
 const logger = createLogger('PixivData');
 
@@ -56,34 +59,61 @@ export class PixivData {
   }
 
   /**
-   * 列表请求统一封装：屏蔽关键词过滤 + 空页追载
-   * - 命中屏蔽词的作品在获取阶段即被移除，不进入任何列表
+   * 列表请求统一封装：黑名单/AI 剔除 + 屏蔽关键词过滤 + 空页追载
+   * - 黑名单作者作品、开启"屏蔽AI作品"时的 AI 作品、命中屏蔽词的作品均在获取阶段移除，列表中不可见
+   *   （屏蔽提示占位仅出现在详情页图片区，便于通过标签菜单继续管理屏蔽词）
    * - 整页被滤光且仍有下一页时自动续取（最多连续 2 页），避免翻页空白
+   * - bypassFilter=true 时全部跳过（收藏页豁免：收藏内容永远原样展示）
    */
   private async fetchListWithFilter(
     url: string,
     params: Record<string, any> | undefined,
     nextUrl: string | undefined,
-    kind: 'illusts' | 'novels'
+    kind: 'illusts' | 'novels',
+    bypassFilter: boolean = false
   ): Promise<PixivListResult> {
+    if (bypassFilter) {
+      return this.fetchApi<PixivListResult>(url, params, nextUrl);
+    }
     await tagCollectionService.ready();
+    await userBlacklistService.ready();
     const data = await this.fetchApi<PixivListResult>(url, params, nextUrl);
-    let items = kind === 'illusts'
-      ? tagCollectionService.filterIllusts(data.illusts || [])
-      : tagCollectionService.filterNovels(data.novels || []);
+    let items = this.filterListItems(data, kind);
     let cursor = data.next_url || null;
     let hops = 0;
     while (items.length === 0 && cursor && hops < 2) {
       const next = await this.fetchApi<PixivListResult>(url, undefined, cursor);
-      items = kind === 'illusts'
-        ? tagCollectionService.filterIllusts(next.illusts || [])
-        : tagCollectionService.filterNovels(next.novels || []);
+      items = this.filterListItems(next, kind);
       cursor = next.next_url || null;
       hops++;
     }
     return kind === 'illusts'
       ? { illusts: items as PixivIllust[], next_url: cursor }
       : { novels: items as PixivNovel[], next_url: cursor };
+  }
+
+  /**
+   * 单页列表过滤：黑名单/AI 剔除 + 屏蔽词移除
+   */
+  private filterListItems(
+    data: PixivListResult,
+    kind: 'illusts' | 'novels'
+  ): PixivIllust[] | PixivNovel[] {
+    if (kind === 'illusts') {
+      let items = data.illusts || [];
+      items = userBlacklistService.filterIllusts(items);
+      if (blockSettings.blockAI) {
+        items = items.filter(i => !isAIIllust(i));
+      }
+      return tagCollectionService.filterIllusts(items);
+    } else {
+      let items = data.novels || [];
+      items = userBlacklistService.filterNovels(items);
+      if (blockSettings.blockAI) {
+        items = items.filter(n => !isAINovel(n));
+      }
+      return tagCollectionService.filterNovels(items);
+    }
   }
 
   // ==============================
@@ -134,23 +164,21 @@ export class PixivData {
   }
 
   /**
-   * 列表响应统一过滤（屏蔽词 + 空页追载），与 fetchListWithFilter 行为一致，用于需要先拿到原始响应打日志的场景
+   * 列表响应统一过滤（黑名单/AI 剔除 + 屏蔽词移除 + 空页追载），与 fetchListWithFilter 行为一致，用于需要先拿到原始响应打日志的场景
    */
   private async filterListResult(
     url: string,
     data: PixivListResult,
     kind: 'illusts' | 'novels'
   ): Promise<PixivListResult> {
-    let items = kind === 'illusts'
-      ? tagCollectionService.filterIllusts(data.illusts || [])
-      : tagCollectionService.filterNovels(data.novels || []);
+    await tagCollectionService.ready();
+    await userBlacklistService.ready();
+    let items = this.filterListItems(data, kind);
     let cursor = data.next_url || null;
     let hops = 0;
     while (items.length === 0 && cursor && hops < 2) {
       const next = await this.fetchApi<PixivListResult>(url, undefined, cursor);
-      items = kind === 'illusts'
-        ? tagCollectionService.filterIllusts(next.illusts || [])
-        : tagCollectionService.filterNovels(next.novels || []);
+      items = this.filterListItems(next, kind);
       cursor = next.next_url || null;
       hops++;
     }
@@ -509,10 +537,7 @@ export class PixivData {
       params,
       nextUrl
     );
-    return {
-      user_previews: data.user_previews || [],
-      next_url: data.next_url || null,
-    };
+    return this.filterUserPreviews(data);
   }
 
   /**
@@ -525,8 +550,16 @@ export class PixivData {
       params,
       nextUrl
     );
+    return this.filterUserPreviews(data);
+  }
+
+  /**
+   * 用户列表过滤：剔除黑名单作者（发现类页面不展示黑名单用户卡片；关注列表不经过此过滤）
+   */
+  private async filterUserPreviews(data: SearchUserResult): Promise<SearchUserResult> {
+    await userBlacklistService.ready();
     return {
-      user_previews: data.user_previews || [],
+      user_previews: (data.user_previews || []).filter(up => !userBlacklistService.isBlocked(up?.user?.id)),
       next_url: data.next_url || null,
     };
   }
@@ -571,7 +604,8 @@ export class PixivData {
     if (tag) params.tag = tag;
     if (maxBookmarkId) params.max_bookmark_id = maxBookmarkId;
 
-    return this.fetchListWithFilter('/v1/user/bookmarks/illust', params, nextUrl, 'illusts');
+    // 收藏页豁免：不经过黑名单/AI/屏蔽词过滤，收藏内容永远原样展示
+    return this.fetchListWithFilter('/v1/user/bookmarks/illust', params, nextUrl, 'illusts', true);
   }
 
   /**
@@ -583,7 +617,8 @@ export class PixivData {
     nextUrl?: string
   ): Promise<PixivListResult> {
     const params = { user_id: userId, restrict };
-    return this.fetchListWithFilter('/v1/user/bookmarks/novel', params, nextUrl, 'novels');
+    // 收藏页豁免：不经过黑名单/AI/屏蔽词过滤，收藏内容永远原样展示
+    return this.fetchListWithFilter('/v1/user/bookmarks/novel', params, nextUrl, 'novels', true);
   }
 
   /**

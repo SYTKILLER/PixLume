@@ -199,6 +199,8 @@ export default struct SearchingPage {
           .layoutWeight(1)
           .id('SEARCH_ID')
           .onChange((value) => {
+            // 回写输入到 vm，保证 onSubmit 提交的是最新关键词（否则恒为进入页面时的旧值）
+            this.vm.keyword = value
             // 仅响应聚焦状态下的真实输入，忽略组件初始化赋值触发的 onChange
             if (this.searchInputFocused) {
               this.vm.updateSuggestions(value)
@@ -313,8 +315,12 @@ export default struct SearchingPage {
           WaterFlowView({
             contentEndOffset: (PixState.TabBarVertical ? 125 : 160) + PixState.bottomRectHeight,
             illustList: this.vm.resultIllusts,
+            scroller: this.vm.flowScroller,
             onCardClick: (illust) => {
               this.vm.handleIllustClick(illust)
+            },
+            onVisibleRange: (start: number, end: number) => {
+              this.vm.recordFlowVisibleRange(start, end)
             },
             onReachEnd: () => {
               // 只有非测试环境且当前不处于加载中时、存在下一页数据会触发数据更新

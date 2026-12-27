@@ -103,8 +103,12 @@ export struct Home {
                 // 保留宽屏（侧边页签，ListAvoid=0）下原有 52 的底部余量
                 contentEndOffset: Math.max(52, PixState.FloatTabBarListAvoid),
                 illustList: homeViewModel.recommendedIllusts,
+                scroller: homeViewModel.flowScroller,
                 nestedScroll: homeViewModel.nestedScrollOptions,
                 onCardClick: (illust) => { this.onCardClick(illust) },
+                onVisibleRange: (start: number, end: number) => {
+                  homeViewModel.recordFlowVisibleRange(start, end)
+                },
                 onReachEnd: () => {
                   if (!PixState.isTest) {
                     homeViewModel.loadMoreRecommended();

@@ -4,6 +4,7 @@ import { CustomItemInfo, ItemActionType,
   makeItemGroups,
   MenuOption } from "../../common/entity/CusItemInfo"
 import { appSettings, UISettings } from "../../common/entity/SettingsModel"
+import { blockSettings } from "../../common/utils/BlockSettings"
 import { networkModeManager } from "../../common/utils/network/NetworkModeManager"
 import { requestWidgetRefresh } from "../../common/utils/widget/WidgetService"
 import { SettingsUtils } from "../../common/utils/SettingsUtils"
@@ -202,6 +203,20 @@ struct UserSettings {
         value: appSettings.show_ai_sign,
         onChange: (value) => {
           appSettings.show_ai_sign = value as boolean
+          appSettings.save()
+        }
+      }),
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.exclamationmark_shield_fill'),
+        iconBg: '#FF3B30',
+        title: '屏蔽AI生成作品',
+        type: ItemActionType.TOGGLE,
+        id: 'block_ai',
+        value: appSettings.block_ai_illust,
+        onChange: (value) => {
+          appSettings.block_ai_illust = value as boolean
+          // 同步服务层镜像（.ts 数据层无法读 appSettings），即时生效
+          blockSettings.blockAI = appSettings.block_ai_illust
           appSettings.save()
         }
       }),

@@ -8,6 +8,8 @@ import { createLogger } from '../common/utils/Logger';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { _PixState } from '../entryability/AppState';
 import { PixivNovel } from '../services/PixivTypes';
+import { userBlacklistService } from '../common/utils/UserBlacklistService';
+import { tagCollectionService } from '../common/utils/TagCollectionService';
 
 
 const logger = createLogger('HistoryVM');
@@ -48,13 +50,23 @@ export class HistoryViewModel implements IIllustSwiperProvider {
   get isLoading(): boolean { return false; }
   async loadMore(): Promise<void> {}
 
-  /** 拉取历史记录 */
+  /** 拉取历史记录（黑名单作者、命中屏蔽词的记录均不展示，与其他列表屏蔽语义一致） */
   async fetchData() {
     try {
+      await tagCollectionService.ready();
+      await userBlacklistService.ready();
       if (this.isNovelMode()) {
-        this.allList = await this.getNovelDB().queryAll();
+        const list = await this.getNovelDB().queryAll();
+        this.allList = list.filter(i => {
+          const n = i as NovelHistoryInfo;
+          return !userBlacklistService.isBlocked(n.userId) && !this.hasBlockedKeyword(n.tagsStr);
+        });
       } else {
-        this.allList = await this.getIllustDB().queryAllByAccessTimeDesc();
+        const list = await this.getIllustDB().queryAllByAccessTimeDesc();
+        this.allList = list.filter(i => {
+          const il = i as IllustHistoryInfo;
+          return !userBlacklistService.isBlocked(il.userId) && !this.hasBlockedKeyword(il.tagsStr);
+        });
       }
       this.filter();
     } catch (e) {
@@ -62,13 +74,27 @@ export class HistoryViewModel implements IIllustSwiperProvider {
     }
   }
 
+  /** 逗号分隔标签串是否命中屏蔽词 */
+  private hasBlockedKeyword(tagsStr: string): boolean {
+    if (!tagsStr) return false;
+    for (const t of tagsStr.split(',')) {
+      const name = t.trim();
+      if (name && tagCollectionService.isBlocked(name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
-   * 添加插画浏览记录
+   * 添加插画浏览记录（userId/tagsStr 用于黑名单过滤与屏蔽关键词占位标记）
    */
-  async addIllustHistory(pid: string, title: string, coverUrl: string) {
+  async addIllustHistory(pid: string, title: string, coverUrl: string, userId: number = 0, tagsStr: string = '') {
     try {
       const item = new IllustHistoryInfo(pid, title);
       item.coverUrl = coverUrl;
+      item.userId = userId;
+      item.tagsStr = tagsStr;
       item.accessTime = Date.now(); // 更新为当前访问时间
       await this.getIllustDB().addHistory(item);
     } catch (e) {

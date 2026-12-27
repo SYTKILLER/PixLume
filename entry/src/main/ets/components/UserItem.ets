@@ -5,6 +5,7 @@ import { createLogger } from "../common/utils/Logger"
 import { toastUtil } from "../common/utils/ToastUtils"
 import { PixivImageComponent } from "./PixivImage"
 import { pixiv } from "../services/PixivService"
+import { userBlacklistService } from "../common/utils/UserBlacklistService"
 import { SymbolGlyphModifier } from "@kit.ArkUI"
 
 const logger = createLogger('UserItem')
@@ -22,6 +23,8 @@ export struct UserItem {
   @Local followState: boolean = false
   @Local privateState: boolean = false
   @Local showFollowMenu: boolean = false
+  // 黑名单镜像：拉黑后名称旁显示"已拉黑"标识，长按菜单可解除
+  @Local isBlockedLocal: boolean = false
 
   @Event onButtonClick: (result: boolean, err?: string) => void
   // 关注方式（公开/私密）变化时通知父级，父级可不传
@@ -30,6 +33,7 @@ export struct UserItem {
   aboutToAppear(): void {
     this.followState = this.isFollow
     this.privateState = this.isFollowPrivate
+    this.isBlockedLocal = userBlacklistService.isBlocked(this.user.id)
   }
 
   // 父级状态驱动时同步本地镜像（如插画详情页 iDV.isFollow、收藏后自动关注）；
@@ -84,6 +88,31 @@ export struct UserItem {
       logger.error(`!!! 取关操作失败: ${JSON.stringify(err)}`);
       this.onButtonClick(true, err.message)
     }
+  }
+
+  /** 拉黑作者：除收藏页外全站不再展示该作者作品 */
+  private async doBlacklist() {
+    if (!this.user.id) {
+      toastUtil.showToast({ message: "用户ID不存在" })
+      return
+    }
+    const ok = await userBlacklistService.add(
+      this.user.id,
+      this.user.name || '',
+      this.user.profile_image_urls?.medium || ''
+    )
+    this.isBlockedLocal = true
+    toastUtil.showToast({ message: ok ? `已将 ${this.user.name} 加入黑名单` : '该作者已在黑名单中' })
+  }
+
+  /** 解除拉黑 */
+  private async doUnblacklist() {
+    if (!this.user.id) {
+      return
+    }
+    await userBlacklistService.removeById(this.user.id)
+    this.isBlockedLocal = false
+    toastUtil.showToast({ message: `已将 ${this.user.name} 移出黑名单` })
   }
 
   /** 长按菜单：按当前关注状态给出可切换项 */
@@ -146,6 +175,27 @@ export struct UserItem {
             this.doUnfollow()
           })
       }
+      // 黑名单操作（红色禁止符号；Menu 仅允许 MenuItem 子组件，不加分隔线）
+      if (!this.isBlockedLocal) {
+        MenuItem({
+          content: '拉黑作者',
+          symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.nosign')).fontColor(['#FF3B30'])
+        })
+          .contentFontColor('#FF3B30')
+          .onClick(() => {
+            this.showFollowMenu = false
+            this.doBlacklist()
+          })
+      } else {
+        MenuItem({
+          content: '解除拉黑',
+          symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.nosign')).fontColor([$r('sys.color.font_secondary')])
+        })
+          .onClick(() => {
+            this.showFollowMenu = false
+            this.doUnblacklist()
+          })
+      }
     }
   }
 
@@ -161,6 +211,20 @@ export struct UserItem {
         Text(this.user.name)
           .fontSize(12)
           .maxLines(1)
+        // 已拉黑标识：红色禁止符号 + 文案
+        if (this.isBlockedLocal) {
+          Row({ space: 2 }) {
+            SymbolGlyph($r('sys.symbol.nosign'))
+              .fontSize(10)
+              .fontColor(['#FF3B30'])
+            Text('已拉黑')
+              .fontSize(10)
+              .fontColor('#FF3B30')
+          }
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .borderRadius(8)
+          .backgroundColor('#1AFF3B30')
+      }
       }
       .onClick(() => {
         this.push()

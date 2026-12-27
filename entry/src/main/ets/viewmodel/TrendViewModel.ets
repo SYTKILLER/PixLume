@@ -1,4 +1,5 @@
 import { DetailPageParams, IIllustSwiperProvider } from "../common/entity/DetailEntity";
+import { scrollFlowToLastViewed } from "../common/utils/FlowScrollUtil";
 import { PixState } from "../entryability/AppState";
 import { PixivIllust, PixivNovel } from "../services/PixivTypes";
 import { createLogger } from "../common/utils/Logger";
@@ -310,6 +311,39 @@ class TrendViewModel implements IIllustSwiperProvider {
   // --- 加载更多 ---
   async loadMore(): Promise<void> {
     await this.loadPage(this.filterIndex, true);
+  }
+
+  // --- 详情页返回定位 ---
+  /** 各筛选页瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
+  private flowScrollers: Scroller[] = [new Scroller(), new Scroller(), new Scroller()];
+  /** 各筛选页瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断 */
+  private flowVisRanges: number[][] = [[0, -1], [0, -1], [0, -1]];
+  /** 页面注册的 Swiper 控制器：跨筛选页定位时联动翻页 */
+  pageSwiperController?: SwiperController;
+
+  flowScroller(index: number): Scroller {
+    return this.flowScrollers[index];
+  }
+
+  setFlowVisibleRange(index: number, start: number, end: number) {
+    this.flowVisRanges[index] = [start, end];
+  }
+
+  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
+  onLastViewed(id: number) {
+    if (appSettings.novel_mode) return; // 详情 Swiper 联动仅存在于插画模式
+    for (let p = 0; p < this.illustPages.length; p++) {
+      const idx = this.illustPages[p].illusts.findIndex(i => i.id === id);
+      if (idx < 0) continue;
+      const range = this.flowVisRanges[p];
+      if (p !== this.filterIndex) {
+        this.syncFilter(p);
+        this.pageSwiperController?.changeIndex(p);
+      }
+      // 三页随 Swiper cachedCount(2) 常挂，滚动器已就绪；未挂上时静默跳过
+      scrollFlowToLastViewed(this.flowScrollers[p], idx, range[0], range[1]);
+      return;
+    }
   }
 
 }

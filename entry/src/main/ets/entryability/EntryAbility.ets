@@ -27,6 +27,8 @@ import { AppConstants } from '../common/constants/AppConstants';
 import { rankVM } from '../viewmodel/RankViewModel';
 import { searchVM } from '../viewmodel/SearchViewModel';
 import { tagCollectionService } from '../common/utils/TagCollectionService';
+import { userBlacklistService } from '../common/utils/UserBlacklistService';
+import { blockSettings } from '../common/utils/BlockSettings';
 import { networkModeManager } from '../common/utils/network/NetworkModeManager';
 import { rcpAdapter } from '../common/utils/network/RcpAxiosAdapter';
 import { requestWidgetRefresh } from '../common/utils/widget/WidgetService';
@@ -184,9 +186,13 @@ export default class EntryAbility extends UIAbility {
     await kvDbUtil.initKVManager(this.context, 'pixlume')
     // 初始化关键词收藏/屏蔽（本地表加载进内存缓存，供列表过滤与详情页高亮）
     tagCollectionService.init(this.context)
+    // 初始化作者黑名单（同管线：内存缓存 + 列表过滤）
+    userBlacklistService.init(this.context)
     // 加载设置数据
     await appSettings.load()
     await UISettings.load()
+    // 同步服务层屏蔽开关镜像（.ts 数据层无法读 appSettings）
+    blockSettings.blockAI = appSettings.block_ai_illust
 
     // 全局 + 实例安装 RCP 适配器：直连模式下按静态 DNS 规则解析 pixiv 域名，
     // 覆盖 axiosInstance 与裸 axios 调用（token 端点、更新检查、DoH）

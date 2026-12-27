@@ -28,10 +28,13 @@ struct CollectionPage {
 
   aboutToAppear(): void {
     collectionVM.onReady();
+    // 注册 Swiper 控制器：详情页返回跨筛选页定位时联动翻页
+    collectionVM.pageSwiperController = this.swiperController;
   }
 
   aboutToDisappear(): void {
     collectionVM.onDisappear();
+    collectionVM.pageSwiperController = undefined;
   }
 
   build() {
@@ -127,9 +130,13 @@ struct CollectionFilterPage {
           WaterFlowView({
             contentEndOffset: PixState.widthBp == 2 ? 56 : 16,
             illustList: collectionVM.illustPage(this.index).illusts,
+            scroller: collectionVM.flowScroller(this.index),
             emptyText: $r('app.string.no_data'),
             showBookmarkBadge: false, // 收藏页内已全为收藏，不显示角标
             onCardClick: (illust: PixivIllust) => { collectionVM.handleIllustClick(illust, this.pageStack); },
+            onVisibleRange: (start: number, end: number) => {
+              collectionVM.setFlowVisibleRange(this.index, start, end)
+            },
             onReachEnd: () => { collectionVM.loadMore(); }
           })
         }

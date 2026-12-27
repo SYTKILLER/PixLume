@@ -43,10 +43,14 @@ struct UserBookmarkPage {
         WaterFlowView({
           contentEndOffset: PixState.bottomRectHeight === 0 ? PixState.PageMarginValue : PixState.bottomRectHeight,
           illustList: this.vm.bookmarks,
+          scroller: this.vm.flowScroller,
           emptyText: $r('app.string.no_data'),
           showBookmarkBadge: false, // 收藏页内已全为收藏，不显示角标
           onCardClick: (illust) => {
             this.vm.handleIllustClick(illust)
+          },
+          onVisibleRange: (start: number, end: number) => {
+            this.vm.recordFlowVisibleRange(start, end)
           },
           onReachEnd: () => {
             this.vm.loadMore()
