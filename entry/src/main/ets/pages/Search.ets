@@ -57,9 +57,29 @@ export struct SearchContent {
   build() {
     NavDestination() {
       Column({space: 10}) {
-        Text($r('app.string.search'))
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
+        Row() {
+          Text($r('app.string.search'))
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+          Blank()
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.picture_star_fill'))
+              .fontSize(16)
+              .fontColor([PixState.currentThemeColor])
+            Text($r('app.string.image_search'))
+              .fontSize(13)
+              .fontColor(PixState.currentThemeColor)
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(16)
+          .backgroundColor($r('app.color.brand_weak'))
+          .onClick(() => {
+            PixState.pageStack.pushPathByName('image_search', null, true)
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
         Search({ value: searchVM.keyword!!, placeholder: $r('app.string.search_placeholder_1') })
           .defaultFocus(false)
           .focusOnTouch(false)
@@ -76,8 +96,7 @@ export struct SearchContent {
             }
           })
           .onSubmit(() => {
-            // TODO 拉起图片选择以图搜图
-            toastUtil.showToast({ message: '开发中-以图搜图' })
+            PixState.pageStack.pushPathByName('image_search', null, true)
           })
 
         List({ space: 10 }) {

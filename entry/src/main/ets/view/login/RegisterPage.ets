@@ -3,6 +3,7 @@ import { PixState } from "../../entryability/AppState";
 import { createLogger } from "../../common/utils/Logger";
 import { NaviContainer } from "../../components/NaviContainer";
 import { AppConstants } from "../../common/constants/AppConstants";
+import { installWebSchemeHandler } from "../../common/utils/network/WebDirectBridge";
 
 const logger = createLogger('Register')
 
@@ -35,6 +36,9 @@ struct RegisterPageComponent {
         .javaScriptAccess(true)
         .width('100%')
         .layoutWeight(1)
+        .onControllerAttached(() => {
+          installWebSchemeHandler(this.webviewController);
+        })
         .onPageBegin(() => {
           this.pageLoading = true
         })

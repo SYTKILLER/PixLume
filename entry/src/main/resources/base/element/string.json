@@ -1159,6 +1159,34 @@
     {
       "name": "show_illust_title",
       "value": "瀑布流显示卡片标题与快捷收藏"
+    },
+    {
+      "name": "network_and_proxy",
+      "value": "直连、代理与测速"
+    },
+    {
+      "name": "spotlight",
+      "value": "特辑详情"
+    },
+    {
+      "name": "spotlight_list_title",
+      "value": "Pixivision 特辑"
+    },
+    {
+      "name": "spotlight_web_fallback",
+      "value": "原生解析超时，已切换至网页视图"
+    },
+    {
+      "name": "image_search",
+      "value": "以图搜图"
+    },
+    {
+      "name": "image_search_result_title",
+      "value": "搜图结果"
+    },
+    {
+      "name": "pick_image",
+      "value": "选择图片"
     }
   ]
 }

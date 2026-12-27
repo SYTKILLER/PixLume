@@ -10,6 +10,7 @@ import { BusinessError } from "@kit.BasicServicesKit";
 import { NaviContainer } from "../../components/NaviContainer";
 import { pixiv } from "../../services/PixivService";
 import { AppConstants } from "../../common/constants/AppConstants";
+import { installWebSchemeHandler, setPixivSchemeCallback, clearDirectCookieJar } from "../../common/utils/network/WebDirectBridge";
 
 const logger = createLogger('WebLogin')
 
@@ -35,6 +36,10 @@ struct WebLoginPageComponent {
   @Local loadMessage: string = '正在准备登录...'; // 加载提示文字
 
   async aboutToAppear(): Promise<void> {
+    setPixivSchemeCallback((url: string) => {
+      this.isLoadingPage = false;
+      this.handleCallback(url);
+    });
     try {
       this.isLoadingLogin = true;
       this.loadMessage = '正在生成安全验证...';
@@ -56,6 +61,10 @@ struct WebLoginPageComponent {
       this.loadMessage = '初始化失败，请重试';
       toastUtil.showToast({ message: '初始化失败，请重试' });
     }
+  }
+
+  aboutToDisappear(): void {
+    setPixivSchemeCallback(null);
   }
 
   build() {
@@ -86,6 +95,9 @@ struct WebLoginPageComponent {
             logger.info("onControllerAttached");
             try {
               this.webviewController.setCustomUserAgent('Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.120 Mobile Safari/537.36');
+              // 挂载 WebView 直连/代理桥并清理桥内旧 Cookie 容器
+              clearDirectCookieJar();
+              installWebSchemeHandler(this.webviewController);
               // 先设好移动端 UA 再拉起登录页，保证请求头正确
               this.webviewController.loadUrl(this.loginUrl);
             } catch (error) {

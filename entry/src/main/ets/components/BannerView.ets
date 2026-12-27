@@ -74,9 +74,14 @@ export struct BannerView {
     .clip(true)
     .padding({ top: 16, bottom: 16, left: 9, right: 9 })
     .onClick(() => {
-      console.log(' 点击图片 ')
-
+      PixState.pageStack.pushPathByName('spotlight_detail', article, true)
     })
+    .gesture(
+      LongPressGesture({ repeat: false, duration: 400 })
+        .onAction(() => {
+          PixState.pageStack.pushPathByName('spotlight_list', null, true)
+        })
+    )
     .margin(({ left: this.swiperMargin, right: this.swiperMargin }))
   }
 }

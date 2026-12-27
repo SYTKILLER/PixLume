@@ -93,6 +93,15 @@ export class AppSettings {
   @Trace novel_mode: boolean = false
   // 直连模式：auto=启动探测自动切换 / off=关闭 / on=开启
   @Trace direct_connect_mode: string = 'auto'
+  // 代理配置（纯 ArkTS RCP 代理）
+  @Trace proxy_enabled: boolean = false
+  @Trace proxy_scheme: string = 'http'
+  @Trace proxy_host: string = ''
+  @Trace proxy_port: string = ''
+  // 最近一次图床 CDN 测速胜出 IP 池（逗号分隔）
+  @Trace speed_test_pool: string = ''
+  // 以图搜图默认引擎：saucenao / iqdb / ascii2d
+  @Trace image_search_source: string = 'saucenao'
   // 桌面卡片图片来源：recommend=推荐 / follow=动态 / rank:<mode>=排行页榜单
   @Trace card_image_source: string = 'recommend'
 
@@ -123,6 +132,12 @@ export class AppSettings {
       this.show_thumbnail = (json["show_thumbnail"] as boolean) ?? this.show_thumbnail;
       this.novel_mode = (json["novel_mode"] as boolean) ?? this.novel_mode;
       this.direct_connect_mode = (json["direct_connect_mode"] as string) ?? this.direct_connect_mode;
+      this.proxy_enabled = (json["proxy_enabled"] as boolean) ?? this.proxy_enabled;
+      this.proxy_scheme = (json["proxy_scheme"] as string) ?? this.proxy_scheme;
+      this.proxy_host = (json["proxy_host"] as string) ?? this.proxy_host;
+      this.proxy_port = (json["proxy_port"] as string) ?? this.proxy_port;
+      this.speed_test_pool = (json["speed_test_pool"] as string) ?? this.speed_test_pool;
+      this.image_search_source = (json["image_search_source"] as string) ?? this.image_search_source;
       this.card_image_source = (json["card_image_source"] as string) ?? this.card_image_source;
 
       console.info("[AppSettings] App配置加载成功");
@@ -154,6 +169,12 @@ export class AppSettings {
         "show_thumbnail": this.show_thumbnail,
         "novel_mode": this.novel_mode,
         "direct_connect_mode": this.direct_connect_mode,
+        "proxy_enabled": this.proxy_enabled,
+        "proxy_scheme": this.proxy_scheme,
+        "proxy_host": this.proxy_host,
+        "proxy_port": this.proxy_port,
+        "speed_test_pool": this.speed_test_pool,
+        "image_search_source": this.image_search_source,
         "card_image_source": this.card_image_source
       };
       const jsonStr: string = JSON.stringify(data);
@@ -185,6 +206,12 @@ export class AppSettings {
       this.show_thumbnail = false;
       this.novel_mode = false
       this.direct_connect_mode = 'auto'
+      this.proxy_enabled = false
+      this.proxy_scheme = 'http'
+      this.proxy_host = ''
+      this.proxy_port = ''
+      this.speed_test_pool = ''
+      this.image_search_source = 'saucenao'
       this.card_image_source = 'recommend'
 
       this.save()

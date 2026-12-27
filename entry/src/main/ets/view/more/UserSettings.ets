@@ -66,16 +66,12 @@ struct UserSettings {
       new CustomItemInfo({
         symbol: $r('sys.symbol.network_acceleration'),
         iconBg: '#007AFF',
-        title: $r('app.string.direct_connect_mode'),
+        title: $r('app.string.network_and_proxy'),
         subtitle: networkModeManager.statusText,
-        type: ItemActionType.MENU,
-        id: 'direct_connect_mode',
-        value: appSettings.direct_connect_mode,
-        menuOptions: FunctionConstants.DIRECT_CONNECT_MENU,
-        onChange: (value) => {
-          appSettings.direct_connect_mode = value as string
-          appSettings.save()
-          networkModeManager.onSettingChanged(value as string)
+        type: ItemActionType.ROUTER,
+        id: 'network_settings',
+        onChange: () => {
+          this.pushTo('network_settings')
         }
       }),
       // 通用设置

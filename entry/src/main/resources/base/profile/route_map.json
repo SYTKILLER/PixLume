@@ -119,6 +119,36 @@
       "name": "follow",
       "pageSourceFile": "src/main/ets/view/more/FollowPage.ets",
       "buildFunction": "FollowPageBuilder"
+    },
+    {
+      "name": "network_settings",
+      "pageSourceFile": "src/main/ets/view/more/NetworkSettings.ets",
+      "buildFunction": "NetworkSettingsBuilder"
+    },
+    {
+      "name": "spotlight_list",
+      "pageSourceFile": "src/main/ets/view/SpotlightListPage.ets",
+      "buildFunction": "SpotlightListPageBuilder"
+    },
+    {
+      "name": "spotlight_detail",
+      "pageSourceFile": "src/main/ets/view/SpotlightPage.ets",
+      "buildFunction": "SpotlightPageBuilder"
+    },
+    {
+      "name": "image_search",
+      "pageSourceFile": "src/main/ets/view/ImageSearchPage.ets",
+      "buildFunction": "ImageSearchPageBuilder"
+    },
+    {
+      "name": "image_search_result",
+      "pageSourceFile": "src/main/ets/view/ImageSearchResultPage.ets",
+      "buildFunction": "ImageSearchResultPageBuilder"
+    },
+    {
+      "name": "image_search_web",
+      "pageSourceFile": "src/main/ets/view/ImageSearchWebPage.ets",
+      "buildFunction": "ImageSearchWebPageBuilder"
     }
   ]
 }

@@ -1,13 +1,31 @@
 import { ImageKnife, DnsOption, StaticDnsRuleItem } from '@ohos/imageknifepro';
+import { rcp } from '@kit.RemoteCommunicationKit';
 import { appSettings } from '../../entity/SettingsModel';
 import { AppConstants } from '../../constants/AppConstants';
 import { preferenceUtil } from '../persistence/PreferenceUtil';
 import { toastUtil } from '../ToastUtils';
 import { createLogger } from '../Logger';
-import { DIRECT_HOST_CANDIDATES, DIRECT_PROBE_HOST, isDirectHost } from '../HostMap';
+import { DIRECT_HOST_CANDIDATES, DIRECT_PROBE_HOST, getPixivHostCandidates, isDirectHost } from '../HostMap';
 import { NORMAL_PROBE_TIMEOUT_MS, DIRECT_PROBE_TIMEOUT_MS, probeHostCandidates, probeNormalEndpoint } from '../HostRefresher';
 
 const logger = createLogger('NetworkModeManager')
+
+/** 图床 CDN 单 IP 吞吐测速结果 */
+export interface IpSpeedResult {
+  ip: string;
+  ok: boolean;
+  bytes: number;
+  totalMs: number;
+  ttfbMs: number;
+  speedKBs: number;
+  error: string;
+}
+
+const SPEED_TEST_HOST = 'i.pximg.net';
+const SPEED_TEST_PATH = '/c/600x1200_90/img-master/img/2016/04/29/03/33/27/56585648_p0_master1200.jpg';
+const SPEED_TEST_RANGE_END = 262143; // 256KB
+const SPEED_TEST_CONNECT_MS = 8000;
+const SPEED_TEST_TRANSFER_MS = 15000;
 
 /** 直连设置项取值 */
 export type DirectConnectSetting = 'auto' | 'off' | 'on'
@@ -113,8 +131,41 @@ export class NetworkModeManager {
     this.reprobeAutoInBackground()
   }
 
-  /** API/下载链路查询：该主机在当前模式下是否应走直连规则 */
+  /** 当前生效的自定义代理 URL（空串表示未启用或配置不完整） */
+  get proxyUrl(): string {
+    if (!appSettings.proxy_enabled) {
+      return '';
+    }
+    const host = appSettings.proxy_host.trim();
+    const port = appSettings.proxy_port.trim();
+    if (!host || !port) {
+      return '';
+    }
+    const scheme = appSettings.proxy_scheme === 'socks5' ? 'socks5' : 'http';
+    return `${scheme}://${host}:${port}`;
+  }
+
+  /** 是否处于有效自定义代理模式 */
+  get isProxyActive(): boolean {
+    return this.proxyUrl.length > 0;
+  }
+
+  /** 代理配置变更后同步刷新图片链路 DNS 状态 */
+  onProxyConfigChanged(): void {
+    if (this.isProxyActive) {
+      try {
+        ImageKnife.getInstance().setGlobalDnsOption(new DnsOption());
+      } catch (e) {
+        logger.warn(`clear image dns on proxy enable failed: ${getErrMsg(e)}`);
+      }
+    } else if (this.resolvedMode === 'direct') {
+      this.applyImageDns();
+    }
+  }
+
+  /** API/下载链路查询：该主机在当前模式下是否应走直连规则（自定义代理生效时不叠加静态 DNS） */
   isDirectModeForHost(host: string): boolean {
+    if (this.isProxyActive) return false;
     return this.resolvedMode === 'direct' && isDirectHost(host) && !!this.winners[host]
   }
 
@@ -123,13 +174,153 @@ export class NetworkModeManager {
     return this.winners[host] ?? ''
   }
 
+  /** 当前生效 IP 池摘要（网络设置页展示用） */
+  get ipPoolSummary(): string {
+    const apiIp = this.winners['app-api.pixiv.net'] || '-';
+    const authIp = this.winners['oauth.secure.pixiv.net'] || '-';
+    const imgIp = this.winners['i.pximg.net'] || '-';
+    return `API: ${apiIp} · 认证: ${authIp} · 图床: ${imgIp}`;
+  }
+
   /** 设置页副标题：当前链路状态 */
   get statusText(): string {
+    if (this.isProxyActive) {
+      return `代理模式 · ${appSettings.proxy_host.trim()}:${appSettings.proxy_port.trim()}`;
+    }
     if (this.setting === 'off') return '已关闭'
     if (this.resolvedMode === 'direct') {
       return this.lastProbeIp ? `直连已生效 · ${this.lastProbeIp}` : '直连已生效'
     }
     return this.setting === 'on' ? '普通网络（直连不可用）' : '普通网络'
+  }
+
+  /**
+   * 对图床候选 IP 逐一执行 256KB Range 吞吐测速（保留 SNI 与证书校验），
+   * 按实测吞吐降序排列并应用胜出 IP 至图床直连池
+   */
+  async testImageCdnSpeed(): Promise<IpSpeedResult[]> {
+    const candidates = getPixivHostCandidates(SPEED_TEST_HOST);
+    const session = rcp.createSession();
+    const results: IpSpeedResult[] = [];
+    try {
+      for (const ip of candidates) {
+        results.push(await this.measureSingleCdnIp(session, ip));
+      }
+    } finally {
+      session.close();
+    }
+    results.sort((a: IpSpeedResult, b: IpSpeedResult) => {
+      if (a.ok !== b.ok) return a.ok ? -1 : 1;
+      return b.speedKBs - a.speedKBs;
+    });
+    const okIps = results.filter((r: IpSpeedResult) => r.ok).map((r: IpSpeedResult) => r.ip);
+    if (okIps.length > 0) {
+      const best = okIps[0];
+      this.winners['i.pximg.net'] = best;
+      this.winners['s.pximg.net'] = best;
+      appSettings.speed_test_pool = okIps.slice(0, 5).join(',');
+      appSettings.save();
+      try {
+        await preferenceUtil.put(AppConstants.KEY_DIRECT_WINNERS, JSON.stringify(this.winners));
+      } catch (e) {
+        logger.warn(`persist speed test winner failed: ${getErrMsg(e)}`);
+      }
+      if (!this.isProxyActive && this.resolvedMode === 'direct') {
+        this.applyImageDns();
+      }
+    }
+    return results;
+  }
+
+  private async measureSingleCdnIp(session: rcp.Session, ip: string): Promise<IpSpeedResult> {
+    const startAt = Date.now();
+    let ttfbMs = -1;
+    let receivedBytes = 0;
+    try {
+      const url = `https://${SPEED_TEST_HOST}${SPEED_TEST_PATH}`;
+      const req = new rcp.Request(url, 'GET');
+      req.headers = {
+        'referer': 'https://app-api.pixiv.net/',
+        'range': `bytes=0-${SPEED_TEST_RANGE_END}`
+      };
+      req.configuration = {
+        dns: { dnsRules: [{ host: SPEED_TEST_HOST, port: 443, ipAddresses: [ip] }] },
+        transfer: { timeout: { connectMs: SPEED_TEST_CONNECT_MS, transferMs: SPEED_TEST_TRANSFER_MS } },
+        tracing: {
+          httpEventsHandler: {
+            onDownloadProgress: (_total: number, transferred: number) => {
+              if (ttfbMs < 0 && transferred > 0) {
+                ttfbMs = Date.now() - startAt;
+              }
+              if (transferred > receivedBytes) {
+                receivedBytes = transferred;
+              }
+            }
+          }
+        }
+      };
+      const resp = await session.fetch(req);
+      const totalMs = Math.max(1, Date.now() - startAt);
+      const bytes = resp.body ? resp.body.byteLength : receivedBytes;
+      if (ttfbMs < 0 && bytes > 0) {
+        ttfbMs = totalMs;
+      }
+      const ok = resp.statusCode < 400 && bytes > 0;
+      const bodyMs = Math.max(1, totalMs - Math.max(0, ttfbMs));
+      const speedKBs = ok ? Math.round((bytes / 1024) / (bodyMs / 1000)) : 0;
+      return {
+        ip,
+        ok,
+        bytes,
+        totalMs,
+        ttfbMs,
+        speedKBs,
+        error: ok ? '' : `HTTP ${resp.statusCode}`
+      };
+    } catch (e) {
+      const totalMs = Math.max(1, Date.now() - startAt);
+      return {
+        ip,
+        ok: false,
+        bytes: receivedBytes,
+        totalMs,
+        ttfbMs,
+        speedKBs: 0,
+        error: getErrMsg(e)
+      };
+    }
+  }
+
+  /** 网络连通性自检（返回可读诊断报告） */
+  async runSelfCheck(): Promise<string> {
+    const lines: string[] = [];
+    lines.push(`当前策略：${this.statusText}`);
+    if (this.isProxyActive) {
+      const session = rcp.createSession();
+      const start = Date.now();
+      try {
+        const req = new rcp.Request(`https://${DIRECT_PROBE_HOST}/`, 'GET');
+        req.configuration = {
+          proxy: { url: this.proxyUrl, createTunnel: 'auto' },
+          transfer: { timeout: { connectMs: 8000, transferMs: 10000 } }
+        };
+        const resp = await session.fetch(req);
+        lines.push(`代理探测：成功（HTTP ${resp.statusCode}，${Date.now() - start}ms）`);
+      } catch (e) {
+        lines.push(`代理探测：失败（${getErrMsg(e)}）`);
+      } finally {
+        session.close();
+      }
+      return lines.join('\n');
+    }
+    const t0 = Date.now();
+    const normalOk = await probeNormalEndpoint(3000);
+    lines.push(`普通网络：${normalOk ? `可用（${Date.now() - t0}ms）` : '不可用'}`);
+    const t1 = Date.now();
+    const directIp = await probeHostCandidates(DIRECT_PROBE_HOST, 3000);
+    lines.push(`直连探测：${directIp ? `可用（${directIp}，${Date.now() - t1}ms）` : '全部候选超时'}`);
+    lines.push(`当前 IP 池：${this.ipPoolSummary}`);
+    return lines.join('\n');
   }
 
   /** 消费「双失败」待发通知（UI 就绪后由 EntryAbility 调用） */

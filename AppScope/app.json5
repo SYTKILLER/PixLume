@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.march.pixlume",
     "vendor": "march",
-    "versionCode": 1004000,
-    "versionName": "1.4.0",
+    "versionCode": 1005000,
+    "versionName": "1.5.0",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

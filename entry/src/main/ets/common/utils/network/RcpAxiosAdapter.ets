@@ -38,7 +38,11 @@ export async function rcpAdapter(config: AxiosRequestConfig): Promise<AxiosRespo
       },
     },
   };
-  if (host && networkModeManager.isDirectModeForHost(host)) {
+  const proxyUrl = networkModeManager.proxyUrl;
+  if (proxyUrl) {
+    requestConfiguration.proxy = { url: proxyUrl, createTunnel: 'auto' };
+    logger.debug(`proxy -> ${host} via ${proxyUrl}`);
+  } else if (host && networkModeManager.isDirectModeForHost(host)) {
     const ip = networkModeManager.getWinnerIp(host);
     requestConfiguration.dns = { dnsRules: [{ host: host, port: 443, ipAddresses: [ip] }] };
     logger.debug(`direct -> ${host} via ${ip}`);

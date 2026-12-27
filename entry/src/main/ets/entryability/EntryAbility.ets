@@ -31,6 +31,7 @@ import { userBlacklistService } from '../common/utils/UserBlacklistService';
 import { blockSettings } from '../common/utils/BlockSettings';
 import { networkModeManager } from '../common/utils/network/NetworkModeManager';
 import { rcpAdapter } from '../common/utils/network/RcpAxiosAdapter';
+import { setWebAssetRoot } from '../common/utils/network/WebDirectBridge';
 import { requestWidgetRefresh } from '../common/utils/widget/WidgetService';
 import axios from '@ohos/axios';
 
@@ -209,6 +210,8 @@ export default class EntryAbility extends UIAbility {
     ResourceUtils.init(this.context)
     // 初始化跳转工具
     JumpUtil.init(this.context)
+    // 初始化 WebView 静态资源磁盘缓存目录（直连/代理桥用）
+    setWebAssetRoot(this.context.filesDir)
     // 设置深浅色模式
     SettingsUtils.setColorMode()
     // 初始化 ImageKnife 文件缓存

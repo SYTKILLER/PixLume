@@ -45,10 +45,12 @@ export class DirectDownloader {
           }
         },
       };
-      // 直连模式注入静态 DNS 规则（与 RcpAxiosAdapter 同方案）：DNS 污染网络下
-      // 系统/RCP 默认解析都会失败，必须按探测胜出的 IP 解析，SNI/证书仍按原域名校验
+      // 代理模式优先走代理；否则在直连模式下注入静态 DNS 规则（保留原域名 SNI 与证书校验）
+      const proxyUrl = networkModeManager.proxyUrl;
       const host = hostOf(url);
-      if (host && networkModeManager.isDirectModeForHost(host)) {
+      if (proxyUrl) {
+        requestConfiguration.proxy = { url: proxyUrl, createTunnel: 'auto' };
+      } else if (host && networkModeManager.isDirectModeForHost(host)) {
         requestConfiguration.dns = {
           dnsRules: [{ host: host, port: 443, ipAddresses: [networkModeManager.getWinnerIp(host)] }]
         };
