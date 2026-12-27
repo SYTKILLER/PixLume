@@ -87,7 +87,12 @@ export class BatchSelectSession {
         isModal: false,
         autoCancel: false,
         alignment: DialogAlignment.Bottom,
-        offset: { dx: 0, dy: -bottomOffset }
+        offset: { dx: 0, dy: -bottomOffset },
+        onWillDismiss: (dismissAction: DismissDialogAction) => {
+          // 系统返回键/手势关闭悬浮操作条时同步退出批量选择态，避免残留勾选遮罩
+          this.resetSessionState();
+          dismissAction.dismiss();
+        }
       }).catch((e: BusinessError): void => {
         logger.error(`open select bar dialog failed: ${JSON.stringify(e)}`);
       });
@@ -128,19 +133,25 @@ export class BatchSelectSession {
     this.selectedIds = next;
   }
 
-  /** 退出选择并关闭悬浮操作条 */
-  cancel(): void {
+  private resetSessionState(): void {
     this.active = false;
     this.selectedIds = new Set<number>();
     this.withUnfavorite = false;
     this.onUnfavorited = null;
-    if (this.content && this.ui) {
-      this.ui.getPromptAction().closeCustomDialog(this.content)
+    this.content = null;
+    this.ui = null;
+  }
+
+  /** 退出选择并关闭悬浮操作条 */
+  cancel(): void {
+    const content = this.content;
+    const ui = this.ui;
+    this.resetSessionState();
+    if (content && ui) {
+      ui.getPromptAction().closeCustomDialog(content)
         .catch((e: BusinessError): void => {
           logger.warn(`close select bar dialog failed: ${JSON.stringify(e)}`);
         });
-      this.content = null;
-      this.ui = null;
     }
   }
 

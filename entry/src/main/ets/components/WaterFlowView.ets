@@ -59,25 +59,17 @@ export struct WaterFlowView {
         ForEach(this.illustList, (illust: PixivIllust) => {
           FlowItem() {
             Column() {
-              Stack() {
-                PixivImageComponent({
-                  showHTips: showHTips(illust),
-                  showAISign: isAIIllust(illust),
-                  showGifSign: isUgoiraIllust(illust),
-                  imageUrl: ImageUtils.getImageUrlByQuality(illust.image_urls, appSettings.image_preview_quality),
-                  imageObjectFit: ImageFit.Auto,
-                  imageBorder: appSettings.show_illust_title ? undefined : { radius: 16 },
-                  pageCount: illust.page_count,
-                })
-                  .id(CardUtil.getFlowItemIdByIndex(illust.id))
-                  .overlay(this.BookmarkBadge(illust), { align: Alignment.BottomEnd })
-
-                // 批量选择态遮罩与勾选徽标
-                if (batchSelect.active && batchSelect.kind === 'illust') {
-                  this.BatchSelectOverlay(illust.id)
-                }
-              }
-              .width('100%')
+              PixivImageComponent({
+                showHTips: showHTips(illust),
+                showAISign: isAIIllust(illust),
+                showGifSign: isUgoiraIllust(illust),
+                imageUrl: ImageUtils.getImageUrlByQuality(illust.image_urls, appSettings.image_preview_quality),
+                imageObjectFit: ImageFit.Auto,
+                imageBorder: appSettings.show_illust_title ? undefined : { radius: 16 },
+                pageCount: illust.page_count,
+              })
+                .id(CardUtil.getFlowItemIdByIndex(illust.id))
+                .overlay(this.CardOverlay(illust), { align: Alignment.TopStart })
 
               // 可选信息行：标题 / 作者 / 快捷收藏（偏好设置中开启）
               if (appSettings.show_illust_title) {
@@ -150,26 +142,43 @@ export struct WaterFlowView {
     .height('100%')
   }
 
-  /** 批量选择态覆盖层 */
+  /** 卡片覆盖层：批量选择遮罩与勾选徽标 / 常规态右下角红心收藏角标（使用 overlay 贴合图片真实尺寸，避免撑大瀑布流卡片） */
   @Builder
-  BatchSelectOverlay(illustId: number) {
-    Stack({ alignContent: Alignment.TopEnd }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(batchSelect.selectedIds.has(illustId) ? '#4D0096FA' : '#26000000')
-      Row() {
-        SymbolGlyph(batchSelect.selectedIds.has(illustId)
-          ? $r('sys.symbol.checkmark_circle_fill')
-          : $r('sys.symbol.circle'))
-          .fontSize(22)
-          .fontColor([batchSelect.selectedIds.has(illustId) ? PixState.currentThemeColor : Color.White])
+  CardOverlay(illust: PixivIllust) {
+    if (batchSelect.active && batchSelect.kind === 'illust') {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(batchSelect.selectedIds.has(illust.id) ? '#4D0096FA' : '#26000000')
+        Row() {
+          SymbolGlyph(batchSelect.selectedIds.has(illust.id)
+            ? $r('sys.symbol.checkmark_circle_fill')
+            : $r('sys.symbol.circle'))
+            .fontSize(22)
+            .fontColor([batchSelect.selectedIds.has(illust.id) ? PixState.currentThemeColor : Color.White])
+        }
+        .padding(6)
       }
-      .padding(6)
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
+    } else if (this.showBookmarkBadge && !appSettings.show_illust_title && bookmarkState.isBookmarked(illust)) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        Row() {
+          SymbolGlyph($r('sys.symbol.heart_fill'))
+            .fontSize(14)
+            .fontColor(['#FF3B30'])
+        }
+        .padding(5)
+        .borderRadius(14)
+        .backgroundColor('#40000000')
+        .margin({ right: 6, bottom: 6 })
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.None)
     }
-    .width('100%')
-    .height('100%')
-    .hitTestBehavior(HitTestMode.None)
   }
 
   /** 可选卡片信息行：标题、画师名与一键收藏 */
@@ -222,22 +231,6 @@ export struct WaterFlowView {
     } catch (e) {
       logger.error(`quickToggleBookmark failed: ${illust.id}, ${JSON.stringify(e)}`)
       toastUtil.showToast({ message: '操作失败' })
-    }
-  }
-
-  /** 收藏角标：右下角红心，会话内收藏/取消后即时刷新（展示信息行时避免重复红心） */
-  @Builder
-  BookmarkBadge(illust: PixivIllust) {
-    if (this.showBookmarkBadge && !appSettings.show_illust_title && bookmarkState.isBookmarked(illust)) {
-      Row() {
-        SymbolGlyph($r('sys.symbol.heart_fill'))
-          .fontSize(14)
-          .fontColor(['#FF3B30'])
-      }
-      .padding(5)
-      .borderRadius(14)
-      .backgroundColor('#40000000')
-      .margin({ right: 6, bottom: 6 })
     }
   }
 
