@@ -29,6 +29,7 @@ import { BookmarkSheet, BookmarkResult } from "../components/BookmarkSheet";
 import { ErrorStateView } from "../components/ErrorStateView";
 import { SymbolGlyphModifier } from "@kit.ArkUI";
 import { ShareUtil } from "../common/utils/ShareUtil";
+import { ContinuationUtil } from "../common/utils/ContinuationUtil";
 
 const logger = createLogger('IllustDetail')
 
@@ -115,6 +116,15 @@ struct IllustDetail {
         this.swiperProvider?.onLastViewed?.(lastId);
         homeViewModel.restoreIllustVisibility();
         SnapShotUtils.clear();
+      },
+      onNaviShown: () => {
+        const curId = this.currentDetailId();
+        if (curId > 0) {
+          ContinuationUtil.enterContinuable(ContinuationUtil.buildIllustPayload(curId));
+        }
+      },
+      onNaviHidden: () => {
+        ContinuationUtil.leaveContinuable();
       }
     })
   }
@@ -292,9 +302,13 @@ struct IllustDetail {
     }
   }
 
-  /** 切页后套用已缓存的目标页标题（目标页尚未加载完则保留旧标题，等其上报） */
+  /** 切页后套用已缓存的目标页标题（目标页尚未加载完则保留旧标题，等其上报），并同步接续目标 */
   private applyCurrentTitle() {
-    const cached = this.titleCache.get(this.currentDetailId())
+    const curId = this.currentDetailId();
+    if (curId > 0) {
+      ContinuationUtil.updateCurrent(ContinuationUtil.buildIllustPayload(curId));
+    }
+    const cached = this.titleCache.get(curId)
     if (cached !== undefined) {
       this.illustTitle = cached
     }

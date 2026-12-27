@@ -23,4 +23,10 @@ export interface DetailPageParams {
 // 小说传参
 export interface NovelDetailParams {
   id: number;
+  /** 应用接续恢复：直接进入阅读模式 */
+  autoEnterReading?: boolean;
+  /** 应用接续恢复：源端阅读进度百分比（0-100） */
+  contProgress?: number;
+  /** 应用接续恢复：源端精确分页位置（'p2:段:字'） */
+  contPos?: string;
 }

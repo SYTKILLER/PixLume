@@ -6,6 +6,8 @@ import { CustomItemInfo, ItemActionType,
 import { appSettings, UISettings } from "../../common/entity/SettingsModel"
 import { blockSettings } from "../../common/utils/BlockSettings"
 import { networkModeManager } from "../../common/utils/network/NetworkModeManager"
+import { ContinuationUtil } from "../../common/utils/ContinuationUtil"
+import { accountSync } from "../../services/AccountSync"
 import { requestWidgetRefresh } from "../../common/utils/widget/WidgetService"
 import { SettingsUtils } from "../../common/utils/SettingsUtils"
 import { toastUtil } from "../../common/utils/ToastUtils"
@@ -72,6 +74,38 @@ struct UserSettings {
         id: 'network_settings',
         onChange: () => {
           this.pushTo('network_settings')
+        }
+      }),
+      // 跨端协同
+      new CustomItemInfo({ id: 'distributed', title: $r('app.string.distributed_settings'), type: ItemActionType.GROUP }),
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.arrow_right_circle'),
+        iconBg: '#34C759',
+        title: $r('app.string.app_continuation'),
+        subtitle: '手机与平板间无缝接续浏览作品详情',
+        type: ItemActionType.TOGGLE,
+        id: 'app_continuation',
+        value: appSettings.app_continuation,
+        onChange: (value) => {
+          appSettings.app_continuation = value as boolean
+          appSettings.save()
+          ContinuationUtil.refreshContinueState()
+        }
+      }),
+      new CustomItemInfo({
+        symbol: $r('sys.symbol.person_2_fill'),
+        iconBg: '#5856D6',
+        title: $r('app.string.account_sync'),
+        subtitle: '同账号组网设备共享历史登录档案',
+        type: ItemActionType.TOGGLE,
+        id: 'account_sync',
+        value: appSettings.account_sync,
+        onChange: (value) => {
+          appSettings.account_sync = value as boolean
+          appSettings.save()
+          if (appSettings.account_sync) {
+            accountSync.onEnabled()
+          }
         }
       }),
       // 通用设置

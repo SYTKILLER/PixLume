@@ -23,6 +23,7 @@ import { EventHub, EventKey } from '../common/utils/EventHub';
 import { DetailPageParams } from '../common/entity/DetailEntity';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { HoldingHandleUtil } from '../common/utils/HoldingHandleUtil';
+import { ContinuationUtil } from '../common/utils/ContinuationUtil';
 
 
 const logger = createLogger('Index')
@@ -60,11 +61,14 @@ struct Index {
 
   aboutToAppear() {
     logger.debug('Page aboutToAppear');
-    // 冷启动：卡片 router 事件在 onCreate 已登记 pendingDeepLink，登录态就绪后消费
+    // 冷启动：卡片 router 事件与跨端接续待恢复页面，登录态就绪后消费
     this.consumePendingDeepLink()
     // 热启动：onNewWant 通过事件通知已挂载的 Index 补跳
     EventHub.on(EventKey.DeepLink, () => {
       this.consumePendingDeepLink()
+    })
+    EventHub.on(EventKey.ContinuationPending, () => {
+      this.consumePendingContinuation()
     })
     // 启动适人握持
     HoldingHandleUtil.start((status: motion.HoldingHandStatus) => {
@@ -86,6 +90,12 @@ struct Index {
     } catch (e) {
       logger.error('DeepLink', `push failed: ${JSON.stringify(e)}`)
     }
+  }
+
+  /** 消费跨端应用接续暂存的目标页面 */
+  private consumePendingContinuation(): void {
+    if (!PixState.isLoggedIn) return
+    ContinuationUtil.takePendingAndRestore()
   }
 
   aboutToDisappear(): void {
@@ -166,9 +176,10 @@ struct Index {
     }
     .height('100%')
     .width('100%')
-    // 登录成功（含卡片点击后未登录补登录）时 Navigation 内容挂载，补跳暂存的目标
+    // 登录成功（含卡片点击/应用接续后未登录补登录）时 Navigation 内容挂载，补跳暂存的目标
     .onAppear(() => {
       this.consumePendingDeepLink()
+      this.consumePendingContinuation()
     })
   }
 

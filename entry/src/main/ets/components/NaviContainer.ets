@@ -29,6 +29,8 @@ export struct NaviContainer {
   @Event onReady: (ctx: NavDestinationContext) => void
   @Event onBackPressed: () => boolean
   @Event onNaviDisAppear: () => void
+  @Event onNaviShown: () => void = () => {}
+  @Event onNaviHidden: () => void = () => {}
 
   private get showBlurBar(): boolean {
     return this.enableTitleBlur && !this.hideTitleBar && this.title !== undefined
@@ -84,6 +86,12 @@ export struct NaviContainer {
     // NavDestination 销毁（pop 完成）时向外转发，供页面做返回清理（详情页回传最后浏览位置等）
     .onDisAppear(() => {
       this.onNaviDisAppear()
+    })
+    .onShown(() => {
+      this.onNaviShown()
+    })
+    .onHidden(() => {
+      this.onNaviHidden()
     })
     .onKeyEvent((event: KeyEvent) => {
       if (event.type === KeyType.Down) {

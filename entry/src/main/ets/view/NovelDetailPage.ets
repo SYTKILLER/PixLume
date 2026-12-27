@@ -19,6 +19,7 @@ import { tagCollectionVM } from '../viewmodel/TagCollectionVM';
 import { EmptyStateView } from '../components/CommonWidgets';
 import { BookmarkSheet, BookmarkResult } from '../components/BookmarkSheet';
 import { ErrorStateView } from '../components/ErrorStateView';
+import { ContinuationUtil } from '../common/utils/ContinuationUtil';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { hdsEffect } from '@kit.UIDesignKit';
 
@@ -60,19 +61,34 @@ struct NovelDetail {
           }
           if (params && params.id) {
             this.novelId = params.id;
+            const autoReading = params.autoEnterReading === true;
             try {
               this.vm = new NovelDetailViewModel(this.novelId);
               this.vm.fetchDetail();
-              this.vm.fetchNovelContent();
+              this.vm.fetchNovelContent().then(() => {
+                if (autoReading && !this.isReadingMode) {
+                  this.isReadingMode = true;
+                  ContinuationUtil.updateNovelReading(this.novelId, true);
+                }
+              });
             } catch (e) {
               logger.error('[onReady] Init Error:', e);
             }
           }
         },
+        onNaviShown: () => {
+          if (this.novelId > 0) {
+            ContinuationUtil.enterContinuable(ContinuationUtil.buildNovelPayload(this.novelId, this.isReadingMode));
+          }
+        },
+        onNaviHidden: () => {
+          ContinuationUtil.leaveContinuable();
+        },
         onBackPressed: () => {
           if (this.isReadingMode) {
             this.isReadingMode = false;
             this.htmlLoaded = false;
+            ContinuationUtil.updateNovelReading(this.novelId, false);
             return true;
           }
           return false;

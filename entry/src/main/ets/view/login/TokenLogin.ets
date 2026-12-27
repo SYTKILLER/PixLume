@@ -1,5 +1,5 @@
 import { EventHub, EventKey } from "../../common/utils/EventHub";
-import { kvDbUtil } from "../../common/utils/KVdbUtil";
+import { accountState } from "../../services/AccountState";
 import { clipboard } from "../../common/utils/ClipBoardUtil";
 import { createLogger } from "../../common/utils/Logger";
 import { toastUtil } from "../../common/utils/ToastUtils";
@@ -48,13 +48,7 @@ struct TokenLoginPageComponent {
     try {
       await pixiv.loginWithRefreshToken(token);
       PixState.isLoggedIn = true;
-      const allAccounts = pixiv.getAllAccounts();
-      const activeAccount = pixiv.getActiveAccount();
-
-      await kvDbUtil.putData('pixiv_accounts', JSON.stringify(allAccounts));
-      if (activeAccount) {
-        await kvDbUtil.putData('active_user_id', activeAccount.userId);
-      }
+      await accountState.persistLoginState();
       EventHub.sendEvent(EventKey.FetchData);
       toastUtil.showToast({
         message: PixState.isAddingAccount

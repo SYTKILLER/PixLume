@@ -7,6 +7,10 @@ export enum EventKey {
   FetchData = 10000,
   // 桌面卡片 router 事件带来的待消费跳转（onNewWant 热启时通知已挂载的 Index 消费）
   DeepLink = 10001,
+  // 跨设备同步收到新账号注册表时通知登录页刷新历史账号列表
+  SavedAccountsChanged = 10002,
+  // 应用接续热启到达待恢复页面时通知 Index 消费
+  ContinuationPending = 10003,
 }
 
 export class EventHub {

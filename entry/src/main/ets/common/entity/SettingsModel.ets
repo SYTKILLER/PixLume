@@ -102,6 +102,9 @@ export class AppSettings {
   @Trace speed_test_pool: string = ''
   // 以图搜图默认引擎：saucenao / iqdb / ascii2d
   @Trace image_search_source: string = 'saucenao'
+  // 鸿蒙分布式能力开关：应用接续 / 账号跨设备同步
+  @Trace app_continuation: boolean = true
+  @Trace account_sync: boolean = true
   // 桌面卡片图片来源：recommend=推荐 / follow=动态 / rank:<mode>=排行页榜单
   @Trace card_image_source: string = 'recommend'
 
@@ -138,6 +141,8 @@ export class AppSettings {
       this.proxy_port = (json["proxy_port"] as string) ?? this.proxy_port;
       this.speed_test_pool = (json["speed_test_pool"] as string) ?? this.speed_test_pool;
       this.image_search_source = (json["image_search_source"] as string) ?? this.image_search_source;
+      this.app_continuation = (json["app_continuation"] as boolean) ?? this.app_continuation;
+      this.account_sync = (json["account_sync"] as boolean) ?? this.account_sync;
       this.card_image_source = (json["card_image_source"] as string) ?? this.card_image_source;
 
       console.info("[AppSettings] App配置加载成功");
@@ -175,6 +180,8 @@ export class AppSettings {
         "proxy_port": this.proxy_port,
         "speed_test_pool": this.speed_test_pool,
         "image_search_source": this.image_search_source,
+        "app_continuation": this.app_continuation,
+        "account_sync": this.account_sync,
         "card_image_source": this.card_image_source
       };
       const jsonStr: string = JSON.stringify(data);
@@ -212,6 +219,8 @@ export class AppSettings {
       this.proxy_port = ''
       this.speed_test_pool = ''
       this.image_search_source = 'saucenao'
+      this.app_continuation = true
+      this.account_sync = true
       this.card_image_source = 'recommend'
 
       this.save()

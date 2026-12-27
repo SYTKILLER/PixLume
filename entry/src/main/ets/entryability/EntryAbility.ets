@@ -33,6 +33,9 @@ import { networkModeManager } from '../common/utils/network/NetworkModeManager';
 import { rcpAdapter } from '../common/utils/network/RcpAxiosAdapter';
 import { setWebAssetRoot } from '../common/utils/network/WebDirectBridge';
 import { requestWidgetRefresh } from '../common/utils/widget/WidgetService';
+import { ContinuationUtil } from '../common/utils/ContinuationUtil';
+import { accountState } from '../services/AccountState';
+import { accountSync } from '../services/AccountSync';
 import axios from '@ohos/axios';
 
 const logger = createLogger('EntryAbility')
@@ -52,9 +55,12 @@ export default class EntryAbility extends UIAbility {
   // --- 生命周期 ---
   async onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): Promise<void> {
     this.handleCardRouterWant(want)
+    this.handleContinuationWant(want, false)
     try {
       await this.initAppEnvironment();
       await this.initAppStateAndAuth();
+      await accountSync.init(this.context);
+      ContinuationUtil.refreshContinueState();
       logger.info('Init', 'App environment and state initialized successfully.');
     } catch (error) {
       logger.error(`Init`, `Initialization failed, ${error}`);
@@ -62,8 +68,28 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    // 卡片 router 热启：解析目标并存入 pendingDeepLink，通知已挂载的 Index 消费
+    // 卡片 router 热启与跨端接续热启
     this.handleCardRouterWant(want)
+    this.handleContinuationWant(want, true)
+  }
+
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    if (!appSettings.app_continuation) {
+      return AbilityConstant.OnContinueResult.REJECT;
+    }
+    ContinuationUtil.serializeToWantParam(wantParam);
+    logger.info('Continuation', 'onContinue serialized current page context');
+    return AbilityConstant.OnContinueResult.AGREE;
+  }
+
+  /** 解析跨端应用接续 Want，暂存待 Index 导航就绪后消费 */
+  private handleContinuationWant(want: Want, notifyMounted: boolean): void {
+    const payload = ContinuationUtil.parseFromWant(want);
+    if (!payload) return;
+    ContinuationUtil.setPending(payload);
+    if (notifyMounted) {
+      EventHub.sendEvent(EventKey.ContinuationPending);
+    }
   }
 
   onDestroy(): void {
@@ -269,11 +295,13 @@ export default class EntryAbility extends UIAbility {
     let lastActiveUserId = '';
     let retryCount = 3;
 
+    await accountState.loadRemovedIds();
+    const autoLogin = await accountState.getAutoLogin();
+
     while (retryCount > 0) {
       try {
-        const accountsJson = await kvDbUtil.getData<string>('pixiv_accounts', '[]');
-        savedAccounts = JSON.parse(accountsJson) as AccountContext[];
-        lastActiveUserId = await kvDbUtil.getData<string>('active_user_id', '');
+        savedAccounts = await accountState.loadRegistry();
+        lastActiveUserId = await accountState.getActiveUserId();
         break;
       } catch (dbError) {
         retryCount--;
@@ -288,17 +316,17 @@ export default class EntryAbility extends UIAbility {
     }
 
     try {
-      // 兼容老版本：单 token 迁移 (仅老用户首次升级触发，可接受短暂等待)
-      if (savedAccounts.length === 0) {
+      // 过滤本机已隐藏账号（不影响跨设备注册表）
+      const visibleAccounts = savedAccounts.filter((a: AccountContext) => a && a.userId && !accountState.isRemoved(a.userId));
+      // 兼容老版本：单 token 迁移
+      if (visibleAccounts.length === 0) {
         const oldRefreshToken = await kvDbUtil.getData<string>('refresh_token', '');
         if (oldRefreshToken) {
           logger.info('InitAccounts', 'Migrating old single token to multi-account system...');
           try {
             const newAccount = await pixiv.loginWithRefreshToken(oldRefreshToken);
-            savedAccounts.push(newAccount);
-            await kvDbUtil.putData('pixiv_accounts', JSON.stringify(savedAccounts));
-            await kvDbUtil.putData('active_user_id', newAccount.userId);
-            pixiv.initAccounts(savedAccounts, newAccount.userId);
+            pixiv.initAccounts([newAccount], newAccount.userId);
+            await accountState.persistLoginState();
             logger.info('InitAccounts', 'Old token migrated successfully.');
             return;
           } catch (migrateError) {
@@ -307,10 +335,10 @@ export default class EntryAbility extends UIAbility {
             return;
           }
         }
-      } else {
-        // 🌟 正常的多账号初始化 (纯内存操作，极快)
-        pixiv.initAccounts(savedAccounts, lastActiveUserId);
-        logger.info('InitAccounts', `Multi-account initialized. Count: ${savedAccounts.length}`);
+      } else if (autoLogin) {
+        // 正常多账号初始化（仅当本机开启自动登录时恢复登录态）
+        pixiv.initAccounts(visibleAccounts, lastActiveUserId);
+        logger.info('InitAccounts', `Multi-account initialized. Count: ${visibleAccounts.length}`);
       }
     } catch (e) {
       logger.error('InitAccounts', `Account logic error: ${e?.message || JSON.stringify(e)}`);
@@ -362,7 +390,7 @@ export default class EntryAbility extends UIAbility {
           const allAccounts = pixiv.getAllAccounts();
           const index = allAccounts.findIndex((a: AccountContext) => a.userId === updatedAccount.userId);
           if (index !== -1) allAccounts[index] = updatedAccount;
-          await kvDbUtil.putData('pixiv_accounts', JSON.stringify(allAccounts));
+          await accountState.persistAccounts();
           logger.info('BackgroundSync', 'Silent refresh successful.');
         } catch (refreshError) {
           logger.warn('BackgroundSync', `Silent refresh failed: ${JSON.stringify(refreshError)}`);

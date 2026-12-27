@@ -1187,6 +1187,38 @@
     {
       "name": "pick_image",
       "value": "选择图片"
+    },
+    {
+      "name": "permission_reason_DISTRIBUTED_DATASYNC",
+      "value": "用于在同账号组网设备间同步 Pixiv 登录账号档案"
+    },
+    {
+      "name": "distributed_settings",
+      "value": "跨端协同"
+    },
+    {
+      "name": "app_continuation",
+      "value": "应用接续"
+    },
+    {
+      "name": "account_sync",
+      "value": "账号跨设备同步"
+    },
+    {
+      "name": "account_sync_no_permission",
+      "value": "未授予分布式数据同步权限，暂无法跨设备同步"
+    },
+    {
+      "name": "account_sync_no_device",
+      "value": "附近暂无已组网的可同步设备"
+    },
+    {
+      "name": "account_sync_started",
+      "value": "已向 %d 台组网设备发起账号同步"
+    },
+    {
+      "name": "saved_accounts_quick_login",
+      "value": "历史 / 跨设备同步账号"
     }
   ]
 }

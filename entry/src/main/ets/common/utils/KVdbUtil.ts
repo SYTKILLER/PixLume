@@ -558,18 +558,48 @@ class KVdbUtil {
   /**
    * 订阅数据变更
    * @param callback 数据变更时的回调函数
+   * @param type 订阅类型（默认 SUBSCRIBE_TYPE_ALL）
    */
-  subscribeDataChange(callback: (data: any) => void): void {
+  subscribeDataChange(
+    callback: (data: any) => void,
+    type: distributedKVStore.SubscribeType = distributedKVStore.SubscribeType.SUBSCRIBE_TYPE_ALL
+  ): void {
     if (!this.kvStore) {
       throw new Error('KVStore is not initialized. Call getKVStore first.');
     }
     try {
-      this.kvStore!.on('dataChange', distributedKVStore.SubscribeType.SUBSCRIBE_TYPE_ALL, callback);
-      console.info('Succeeded in subscribing to data changes.');
+      this.kvStore!.on('dataChange', type, callback);
+      console.info(`Succeeded in subscribing to data changes (type=${type}).`);
     } catch (e) {
       const error = e as BusinessError;
       console.error(`Failed to subscribe to data changes. Code:${error.code},message:${error.message}`);
       throw error;
+    }
+  }
+
+  /** 手动触发端端数据同步 */
+  sync(deviceIds: string[], mode: distributedKVStore.SyncMode): void {
+    if (!this.kvStore || deviceIds.length === 0) {
+      return;
+    }
+    try {
+      this.kvStore.sync(deviceIds, mode);
+    } catch (e) {
+      const error = e as BusinessError;
+      console.error(`Failed to sync KVStore. Code:${error.code},message:${error.message}`);
+    }
+  }
+
+  /** 监听端端同步完成回调 */
+  onSyncComplete(callback: (results: Array<[string, number]>) => void): void {
+    if (!this.kvStore) {
+      return;
+    }
+    try {
+      this.kvStore.on('syncComplete', callback);
+    } catch (e) {
+      const error = e as BusinessError;
+      console.error(`Failed to subscribe syncComplete. Code:${error.code},message:${error.message}`);
     }
   }
 
