@@ -37,9 +37,12 @@ export struct UgoiraPlayer {
   @Local loading: boolean = false
   @Local progress: number = 0
   @Local errorText: string = ''
+  private checkingCache: boolean = false
+  private playRequested: boolean = false
 
   async aboutToAppear(): Promise<void> {
     // 帧缓存命中（此前播过）→ 自动播放；未命中保持预览图等待手动点击（省流量）
+    this.checkingCache = true
     try {
       const cached = await loadCachedUgoiraFrames(_PixState.Context as common.Context, this.illustId, PLAY_SIZE)
       if (cached) {
@@ -47,6 +50,10 @@ export struct UgoiraPlayer {
       }
     } catch (e) {
       logger.warn(`cache check failed: ${getErrMsg(e)}`)
+    } finally {
+      this.checkingCache = false
+      if (this.playRequested && !this.framesReady) this.startPlay()
+      this.playRequested = false
     }
   }
 
@@ -86,6 +93,10 @@ export struct UgoiraPlayer {
 
   private handleTap(): void {
     if (this.loading) return
+    if (this.checkingCache) {
+      this.playRequested = true
+      return
+    }
     if (this.errorText !== '' || !this.framesReady) {
       this.startPlay()
       return

@@ -6,6 +6,7 @@ import { createLogger } from './Logger';
 import { UgoiraMetadata } from '../../services/PixivTypes';
 
 const logger = createLogger('UgoiraCache')
+let metaWriteId: number = 0
 
 /**
  * 动图（ugoira）帧包缓存：
@@ -56,24 +57,24 @@ function getErrMsg(e: Object): string {
   return err?.message ?? String(e)
 }
 
-/** 递归删除目录（decompressFile 不接受已存在的目标目录，重新解压前必须清理） */
-export function removeDirRecursive(dirPath: string): void {
+/** 递归删除目录（重新解压前清理旧帧） */
+export async function removeDirRecursive(dirPath: string): Promise<void> {
   try {
-    if (!fs.accessSync(dirPath)) return
+    if (!(await fs.access(dirPath))) return
   } catch (e) {
     return
   }
   try {
-    const names: string[] = fs.listFileSync(dirPath)
+    const names: string[] = await fs.listFile(dirPath)
     for (const name of names) {
       const child = `${dirPath}/${name}`
-      if (fs.statSync(child).isDirectory()) {
-        removeDirRecursive(child)
+      if ((await fs.stat(child)).isDirectory()) {
+        await removeDirRecursive(child)
       } else {
-        fs.unlinkSync(child)
+        await fs.unlink(child)
       }
     }
-    fs.rmdirSync(dirPath)
+    await fs.rmdir(dirPath)
   } catch (e) {
     logger.warn(`removeDirRecursive failed: ${dirPath}, ${getErrMsg(e)}`)
   }
@@ -81,17 +82,16 @@ export function removeDirRecursive(dirPath: string): void {
 
 async function deleteFileIfExists(filePath: string): Promise<void> {
   try {
-    if (fs.accessSync(filePath)) fs.unlinkSync(filePath)
+    if (await fs.access(filePath)) await fs.unlink(filePath)
   } catch (e) {
     logger.warn(`deleteFile failed: ${filePath}, ${getErrMsg(e)}`)
   }
 }
 
-function readCachedMeta(context: common.Context, illustId: number): CachedMeta | null {
+async function readCachedMeta(context: common.Context, illustId: number): Promise<CachedMeta | null> {
   try {
     const metaPath = metaPathOf(context, illustId)
-    if (!fs.accessSync(metaPath)) return null
-    const parsed = JSON.parse(fs.readTextSync(metaPath)) as CachedMeta
+    const parsed = JSON.parse(await fs.readText(metaPath)) as CachedMeta
     if (!parsed || !Array.isArray(parsed.frames) || parsed.frames.length === 0) return null
     return parsed
   } catch (e) {
@@ -104,14 +104,14 @@ function readCachedMeta(context: common.Context, illustId: number): CachedMeta |
  */
 export async function loadCachedUgoiraFrames(context: common.Context, illustId: number,
   size: UgoiraSize): Promise<UgoiraFrames | null> {
-  const meta = readCachedMeta(context, illustId)
+  const meta: CachedMeta | null = await readCachedMeta(context, illustId)
   if (!meta) return null
   const dir = framesDirOf(context, illustId, size)
   const paths: string[] = []
   for (const frame of meta.frames) {
     const path = `${dir}/${frame.file}`
     try {
-      if (!fs.accessSync(path)) return null
+      if (!(await fs.access(path))) return null
     } catch (e) {
       return null
     }
@@ -145,18 +145,26 @@ export async function ensureUgoiraFrames(context: common.Context, illustId: numb
 
   // 帧表落盘：再次播放/转码直接读本地，不再请求 metadata 接口
   const root = cacheRootOf(context, illustId)
+  // 播放与转码共享帧表，写完再替换，避免并发读取时看到空文件。
+  const metaPath = metaPathOf(context, illustId)
+  const tempPath = `${metaPath}.${++metaWriteId}.tmp`
   try {
-    if (!fs.accessSync(root)) fs.mkdirSync(root, true)
-    const metaPath = metaPathOf(context, illustId)
-    const file = fs.openSync(metaPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
-    fs.writeSync(file.fd, JSON.stringify({ frames: meta.frames }))
-    fs.closeSync(file)
+    if (!(await fs.access(root))) await fs.mkdir(root, true)
+    const file: fs.File = await fs.open(tempPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
+    try {
+      const cachedMeta: CachedMeta = { frames: meta.frames }
+      await fs.write(file.fd, JSON.stringify(cachedMeta))
+    } finally {
+      await fs.close(file)
+    }
+    await fs.rename(tempPath, metaPath)
   } catch (e) {
+    await deleteFileIfExists(tempPath)
     logger.warn(`write meta.json failed: ${getErrMsg(e)}`)
   }
 
   const zipPath = zipPathOf(context, illustId, size)
-  if (!fs.accessSync(zipPath)) {
+  if (!(await fs.access(zipPath))) {
     const url = zipUrlForSize(meta.zip_urls.medium, size)
     logger.info(`download ugoira zip: ${url}`)
     const ok = await directDownloader.download(url, zipPath,
@@ -169,10 +177,10 @@ export async function ensureUgoiraFrames(context: common.Context, illustId: numb
   }
 
   const dir = framesDirOf(context, illustId, size)
-  removeDirRecursive(dir)
+  await removeDirRecursive(dir)
   // zlib.decompressFile 要求目标目录必须已存在（否则 900002），且会覆盖其中同名文件；
   // 重建空目录即可满足要求，重复解压也不会残留旧帧（帧名来自帧表，重解压前已整目录删除）
-  if (!fs.accessSync(dir)) fs.mkdirSync(dir, true)
+  if (!(await fs.access(dir))) await fs.mkdir(dir, true)
   onProgress?.(95)
   await zlib.decompressFile(zipPath, dir)
   onProgress?.(100)
@@ -184,6 +192,6 @@ export async function ensureUgoiraFrames(context: common.Context, illustId: numb
 
 /** 清理指定尺寸的转码缓存（zip + 帧目录），meta.json 保留 */
 export async function clearUgoiraFrames(context: common.Context, illustId: number, size: UgoiraSize): Promise<void> {
-  removeDirRecursive(framesDirOf(context, illustId, size))
+  await removeDirRecursive(framesDirOf(context, illustId, size))
   await deleteFileIfExists(zipPathOf(context, illustId, size))
 }
