@@ -4,6 +4,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { formBindingData, formProvider } from '@kit.FormKit';
 import axios from '@ohos/axios';
 import { pixiv } from '../../../services/PixivService';
+import { accountState } from '../../../services/AccountState';
 import { AccountContext, PixivIllust, PixivListResult } from '../../../services/PixivTypes';
 import { appSettings } from '../../entity/SettingsModel';
 import { rcpAdapter } from '../network/RcpAxiosAdapter';
@@ -13,7 +14,7 @@ import { preferenceUtil } from '../persistence/PreferenceUtil';
 import { kvDbUtil } from '../KVdbUtil';
 import { tagCollectionService } from '../TagCollectionService';
 import { userBlacklistService } from '../UserBlacklistService';
-import { createLogger } from '../Logger';
+import { createLogger, Logger } from '../Logger';
 
 const logger = createLogger('WidgetService')
 
@@ -90,20 +91,24 @@ export class WidgetService {
   // 进行中的刷新（按 formId），防止退出刷新与手动刷新重叠
   private refreshing: Set<string> = new Set()
 
-  /** 卡片进程无 UI 运行时初始化（幂等；对齐 EntryAbility.initAppEnvironment 的无 UI 子集） */
+  /** 卡片进程无 UI 运行时初始化（幂等；失败后清空 promise 允许重试） */
   async ensureRuntime(context: common.Context): Promise<void> {
     if (this.runtimeReady) return
     if (!this.runtimePromise) {
       this.runtimePromise = this.doInitRuntime(context).then(() => {
         this.runtimeReady = true
+      }).catch((err: Object) => {
+        this.runtimePromise = null
+        throw err as Error
       })
     }
     await this.runtimePromise
   }
 
   private async doInitRuntime(context: common.Context): Promise<void> {
+    Logger.getInstance().setLevel(context.applicationInfo?.debug ? 'DEBUG' : 'WARN')
     await preferenceUtil.init(context, 'pixlume_preference')
-    await kvDbUtil.initKVManager(context, 'pixlume')
+    await kvDbUtil.initEncryptedWithMigration(context)
     // 屏蔽词过滤依赖（PixivData.fetchListWithFilter 内部会 await ready）
     tagCollectionService.init(context)
     // 黑名单过滤同管线依赖
@@ -112,11 +117,18 @@ export class WidgetService {
     // 与 EntryAbility 相同：安装 RCP 适配器，直连模式下按静态 DNS 规则解析 pixiv 域名
     axios.defaults.adapter = rcpAdapter
     pixiv.installAdapter(rcpAdapter)
+    pixiv.setOnAccountsChanged(() => accountState.persistAccounts())
     await networkModeManager.bootstrap()
-    const accountsJson = await kvDbUtil.getData<string>('pixiv_accounts', '[]')
-    const savedAccounts = JSON.parse(accountsJson) as AccountContext[]
-    const lastActiveUserId = await kvDbUtil.getData<string>('active_user_id', '')
-    pixiv.initAccounts(savedAccounts, lastActiveUserId)
+    await accountState.loadRemovedIds()
+    const autoLogin = await accountState.getAutoLogin()
+    const savedAccounts = await accountState.loadRegistry()
+    const visibleAccounts = savedAccounts.filter((a: AccountContext) => a && a.userId && !accountState.isRemoved(a.userId))
+    const lastActiveUserId = await accountState.getActiveUserId()
+    if (autoLogin && visibleAccounts.length > 0) {
+      pixiv.initAccounts(visibleAccounts, lastActiveUserId)
+    } else {
+      pixiv.initAccounts([], '')
+    }
     logger.info(`runtime ready, login=${pixiv.isLogin()}`)
   }
 
@@ -204,6 +216,17 @@ export class WidgetService {
     }
   }
 
+  /** 清理卡片共享预览与列表缓存（例如关闭 R-18 或退出登录时避免残留旧图） */
+  clearSharedCache(context: common.Context): void {
+    try {
+      const prefs = this.getWidgetPrefs(context)
+      prefs.deleteSync('shared_last')
+      prefs.flush()
+    } catch (e) {
+      logger.warn(`clearSharedCache: ${getErrMsg(e)}`)
+    }
+  }
+
   private getWidgetPrefs(context: common.Context): preferences.Preferences {
     return preferences.getPreferencesSync(context, { name: WIDGET_PREF_FILE })
   }
@@ -215,9 +238,12 @@ export class WidgetService {
 
   /** 洗牌轮播取图：池内按洗牌顺序消费、播完重洗；取图时即持久化剩余队列 */
   private async pickNextWork(context: common.Context, formId: string, deadline: number): Promise<PickResult | null> {
-    const source = appSettings.card_image_source
+    const rawSource = appSettings.card_image_source
+    const rawMode = rawSource.startsWith('rank:') ? rawSource.substring(5) : ''
+    // 关闭 R-18 时若来源仍指向 R-18 榜，强制回退到推荐
+    const source = (!appSettings.show_H && rawMode.includes('r18')) ? 'recommend' : rawSource
     const novelMode = appSettings.novel_mode
-    const cacheKey = `${source}@${novelMode ? 'novel' : 'illust'}`
+    const cacheKey = cacheKeyOf(source, novelMode, appSettings.show_H)
     const prefs = this.getWidgetPrefs(context)
 
     // 取池（带缓存），并计算池代际
@@ -320,15 +346,17 @@ export class WidgetService {
     return { item: picked, state: saved }
   }
 
-  /** 请求来源第 1 页并构建随机池（show_H 开启时剔除 R-18，显式选择的 R-18 榜单除外） */
+  /** 请求来源第 1 页并构建随机池（show_H 关闭即"不可以瑟瑟"时剔除 R-18，仅允许在 show_H 开启且显式选 R-18 榜时放行） */
   private async fetchPool(source: string, novelMode: boolean, budgetMs: number): Promise<WidgetPoolItem[]> {
-    const mode = source.startsWith('rank:') ? source.substring(5) : ''
-    const filterR18 = appSettings.show_H && !mode.includes('r18')
+    const rawMode = source.startsWith('rank:') ? source.substring(5) : ''
+    const effectiveSource = (!appSettings.show_H && rawMode.includes('r18')) ? 'recommend' : source
+    const mode = effectiveSource.startsWith('rank:') ? effectiveSource.substring(5) : ''
+    const filterR18 = !appSettings.show_H && !mode.includes('r18')
     try {
       let result: PixivListResult | null = null
-      if (source === 'recommend') {
+      if (effectiveSource === 'recommend') {
         result = await withTimeout(pixiv.getRecommended(true), budgetMs)
-      } else if (source === 'follow') {
+      } else if (effectiveSource === 'follow') {
         result = await withTimeout(pixiv.getFollowingIllusts('public'), budgetMs)
       } else if (mode) {
         result = novelMode
@@ -349,7 +377,7 @@ export class WidgetService {
         if (!url) continue
         items.push({ id: it.id, target: target, url: url })
       }
-      logger.info(`fetchPool ${cacheKeyOf(source, novelMode)}: ${items.length} items`)
+      logger.info(`fetchPool ${cacheKeyOf(effectiveSource, novelMode, appSettings.show_H)}: ${items.length} items`)
       return items
     } catch (e) {
       logger.warn(`fetchPool failed: ${getErrMsg(e)}`)
@@ -425,8 +453,8 @@ export class WidgetService {
 
 }
 
-function cacheKeyOf(source: string, novelMode: boolean): string {
-  return `${source}@${novelMode ? 'novel' : 'illust'}`
+function cacheKeyOf(source: string, novelMode: boolean, showH: boolean = false): string {
+  return `${source}@${novelMode ? 'novel' : 'illust'}@${showH ? 'h1' : 'h0'}`
 }
 
 export const widgetService = new WidgetService()

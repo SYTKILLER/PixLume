@@ -2,10 +2,8 @@ import { PixState, _PixState } from '../entryability/AppState';
 import { TabBarPosition,
   TabBarWidth,
   WindowTabBarWidth } from '../common/utils/breakpoint/BreakPoint';
-import { SymbolGlyphModifier, curves, window } from '@kit.ArkUI';
+import { SymbolGlyphModifier, curves } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
-import { common } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
 import { animation } from '../common/utils/AnimationUtil';
 import { TabBuild, TAB_ORDER } from '../common/entity/IndexEntity';
@@ -24,6 +22,7 @@ import { DetailPageParams } from '../common/entity/DetailEntity';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { HoldingHandleUtil } from '../common/utils/HoldingHandleUtil';
 import { ContinuationUtil } from '../common/utils/ContinuationUtil';
+import { CustomTransition } from '../common/utils/customtransition/CustomNavigationUtils';
 
 
 const logger = createLogger('Index')
@@ -42,41 +41,25 @@ struct Index {
   // 待生效的换边定时器（-1 表示无）
   private holdDebounceTimer: number = -1
 
-  // 主窗口引用与避让区变化监听（off 时需要同一引用）
-  private mainWindow: window.Window | undefined = undefined
-  private onAvoidAreaChange = () => {
-    if (this.mainWindow) {
-      this.readInsets(this.mainWindow)
-    }
+  // 事件回调引用（用于 aboutToDisappear 成对注销）
+  private readonly onDeepLinkEvent = () => {
+    this.consumePendingDeepLink()
   }
-
-  // 允许自定义转换的页面的名称 自
-  private allowedCustomTransitionFromPageNames: string[] =
-    ['illust_detail',
-    ];
-  // 允许自定义转换的页面的名称 至
-  private allowedCustomTransitionToPageNames: string[] =
-    ['illust_detail',
-    ];
+  private readonly onContinuationEvent = () => {
+    this.consumePendingContinuation()
+  }
 
   aboutToAppear() {
     logger.debug('Page aboutToAppear');
     // 冷启动：卡片 router 事件与跨端接续待恢复页面，登录态就绪后消费
     this.consumePendingDeepLink()
     // 热启动：onNewWant 通过事件通知已挂载的 Index 补跳
-    EventHub.on(EventKey.DeepLink, () => {
-      this.consumePendingDeepLink()
-    })
-    EventHub.on(EventKey.ContinuationPending, () => {
-      this.consumePendingContinuation()
-    })
+    EventHub.on(EventKey.DeepLink, this.onDeepLinkEvent)
+    EventHub.on(EventKey.ContinuationPending, this.onContinuationEvent)
     // 启动适人握持
     HoldingHandleUtil.start((status: motion.HoldingHandStatus) => {
       this.handleHoldingStatusChange(status);
     })
-    // 从页面上下文读取避让区：Ability 侧过早调用 getWindowAvoidArea 会静默失败（1300002），
-    // 页面就绪后读值才可靠，并监听变化持续更新（写入 PixState 供 HdsTabs 与各页面消费）
-    this.initAvoidInsets()
   }
 
   /** 消费卡片点击的待跳转目标（幂等；未登录时保留，登录后由 Navigation 挂载触发补跳） */
@@ -104,35 +87,11 @@ struct Index {
       clearTimeout(this.holdDebounceTimer)
       this.holdDebounceTimer = -1
     }
+    // 成对注销全局事件监听
+    EventHub.off(EventKey.DeepLink, this.onDeepLinkEvent)
+    EventHub.off(EventKey.ContinuationPending, this.onContinuationEvent)
     // 停止适人握持
     HoldingHandleUtil.stop()
-    if (this.mainWindow) {
-      this.mainWindow.off('avoidAreaChange', this.onAvoidAreaChange)
-    }
-  }
-
-  private initAvoidInsets() {
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
-    window.getLastWindow(ctx).then((win: window.Window) => {
-      this.mainWindow = win
-      this.readInsets(win)
-      win.on('avoidAreaChange', this.onAvoidAreaChange)
-    }).catch((err: BusinessError) => {
-      logger.error('AvoidInsets', `Failed to get last window, ${err}`)
-    })
-  }
-
-  private readInsets(win: window.Window) {
-    try {
-      const uiContext = this.getUIContext()
-      const systemArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM)
-      const indicatorArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR)
-      PixState.topRectHeight = uiContext.px2vp(systemArea.topRect.height)
-      PixState.bottomRectHeight = uiContext.px2vp(indicatorArea.bottomRect.height)
-      logger.debug('AvoidInsets', `top: ${PixState.topRectHeight}vp bottom: ${PixState.bottomRectHeight}vp`)
-    } catch (error) {
-      logger.error('AvoidInsets', `Failed to read avoid areas, ${error}`)
-    }
   }
 
   build() {
@@ -147,6 +106,27 @@ struct Index {
       .hideTitleBar(true)
       .mode(NavigationMode.Stack)
       .transition(TransitionEffect.OPACITY)
+      .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation) => {
+        if (!this.isCustomTransitionEnabled(from.name, to.name)) {
+          return undefined;
+        }
+        const targetId = operation === NavigationOperation.PUSH ? to.navDestinationId : from.navDestinationId;
+        if (!targetId) {
+          return undefined;
+        }
+        const param = CustomTransition.getInstance().getAnimateParam(targetId);
+        if (!param.animation) {
+          return undefined;
+        }
+        CustomTransition.getInstance().operation = operation;
+        const customAnimation: NavigationAnimatedTransition = {
+          timeout: param.timeout ?? 2000,
+          transition: (transitionProxy: NavigationTransitionProxy) => {
+            param.animation!(transitionProxy);
+          }
+        };
+        return customAnimation;
+      })
       .focusable(true)
       .onKeyEvent((event: KeyEvent) => {
         // PC / 键盘 ESC 返回上一页
@@ -273,7 +253,7 @@ struct Index {
       .margin({ top: PixState.windowMode ? 42 : 0 })
       .padding({
         top: PixState.topRectHeight,
-        bottom: PixState.bottomRectHeight == 0 ? PixState.bottomRectHeight / 2 : 0
+        bottom: PixState.bottomRectHeight > 0 ? PixState.bottomRectHeight / 2 : 0
       })
     } else {
       // 手机：悬浮胶囊页签栏 + 沉浸光感材质（高度/宽度由 HdsTabs 悬浮样式自管理）
@@ -306,7 +286,7 @@ struct Index {
       .width('100%').height('100%')
       .padding({
         top: PixState.topRectHeight,
-        bottom: PixState.bottomRectHeight == 0 ? PixState.bottomRectHeight / 2 : 0
+        bottom: 0
       })
     }
   }
@@ -394,15 +374,10 @@ struct Index {
     return tabList
   }
 
-  private isCustomTransitionEnabled(fromName: string, toName: string): boolean {
-    // 点击和返回都需要自定义过渡，因此分别判断
-    if ((this.allowedCustomTransitionFromPageNames.includes(fromName)
-      && this.allowedCustomTransitionToPageNames.includes(toName))
-      || (this.allowedCustomTransitionFromPageNames.includes(toName)
-        && this.allowedCustomTransitionToPageNames.includes(fromName))) {
-      return true;
-    }
-    return false;
+  private isCustomTransitionEnabled(fromName?: string, toName?: string): boolean {
+    // 首页瀑布流（NavBar 主容器）与插画详情页（illust_detail）之间启用共享元素一镜到底转场
+    return (fromName === 'NavBar' && toName === 'illust_detail') ||
+      (fromName === 'illust_detail' && toName === 'NavBar');
   }
 
 }

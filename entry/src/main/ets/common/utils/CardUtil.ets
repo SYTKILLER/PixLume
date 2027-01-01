@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 
+import { PixState } from '../../entryability/AppState';
+
 export class CardUtil {
   // 对于一张卡片镜像附着在另一张图片上的场景，弹出页面上的图片需要标记一个id。在这里统一设置id。
   public static getPostPageImageId(prePageClickedCardId: string | number | undefined): string | undefined {
@@ -27,7 +29,6 @@ export class CardUtil {
   }
 
   public static isLargeSize(): boolean {
-    let currentBreakPoint: string | undefined = AppStorage.get('currentBreakpoint');
-    return (currentBreakPoint === 'md' || currentBreakPoint === 'lg');
+    return PixState.widthBp >= 2;
   }
 }

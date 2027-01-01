@@ -1,12 +1,14 @@
-import { PixState } from '../entryability/AppState';
+import { PixState, _PixState } from '../entryability/AppState';
 import { PixivUser } from '../services/PixivTypes';
 import { createLogger } from '../common/utils/Logger';
 import { pixiv } from '../services/PixivService';
+import { accountState } from '../services/AccountState';
 import { appSettings } from '../common/entity/SettingsModel';
 import { TAB_ORDER } from '../common/entity/IndexEntity';
 import { EventHub, EventKey } from '../common/utils/EventHub';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { ResourceUtils } from '../common/utils/ResourceUtil';
+import { requestWidgetRefresh, widgetService } from '../common/utils/widget/WidgetService';
 
 
 const logger = createLogger('MoreViewModel');
@@ -47,8 +49,11 @@ export class MoreViewModel {
   }
 
   switchMode() {
-    // 页签列表随模式增删排行榜（五页布局 <-> 四页布局），切换后需把当前页签换算回新布局的索引
-    const currentName = TAB_ORDER[PixState.currentTab]
+    // 按切换前的实际页签列表定位当前页签（小说模式仅 4 页，不含 rank）
+    const prevTabs = appSettings.novel_mode
+      ? TAB_ORDER.filter((name: string) => name !== 'rank')
+      : TAB_ORDER;
+    const currentName = prevTabs[PixState.currentTab] ?? 'more';
     appSettings.novel_mode = !appSettings.novel_mode
     EventHub.sendEvent(EventKey.FetchData)
     this.relocateTabAfterModeSwitch(currentName)
@@ -64,31 +69,40 @@ export class MoreViewModel {
     if (!previousName) {
       return
     }
-    if (previousName === 'rank' && appSettings.novel_mode) {
-      PixState.tabsController.changeIndex(0)
-      return
-    }
     // 当前布局：小说模式四页，插画模式五页
     const tabList = appSettings.novel_mode
       ? TAB_ORDER.filter((name: string) => name !== 'rank')
       : TAB_ORDER
-    const target = tabList.indexOf(previousName)
-    if (target >= 0 && target !== PixState.currentTab) {
-      // changeIndex 会触发 HdsTabs onAnimationStart，currentTab 由 Index 统一同步
+    const target = (previousName === 'rank' && appSettings.novel_mode)
+      ? 0
+      : Math.max(0, tabList.indexOf(previousName))
+    // 等待 HdsTabs 完成本帧 TabContent 增删重排后再落位，避免重建覆盖 changeIndex
+    setTimeout(() => {
+      PixState.currentTab = target
       PixState.tabsController.changeIndex(target)
-    }
+    }, 50)
   }
 
-  // 处理登出逻辑
+  // 处理登出逻辑（本机退出登录，保留跨设备加密注册表供后续一键登录）
   async handleLogout() {
     try {
-      // TODO 确认弹窗及登出操作
       logger.info('User requested logout.');
-      // 执行登出清理
-      // await pixiv.logout()
-      // 跳转回登录页
+      await accountState.setAutoLogin(false);
+      await accountState.setActiveUserId('');
+      pixiv.clearAllAccounts();
+      PixState.currentUser = null;
+      PixState.currentUserDetail = null;
+      PixState.isAddingAccount = false;
+      PixState.isLoggedIn = false;
+      PixState.pageStack.clear();
+      if (_PixState.Context) {
+        widgetService.clearSharedCache(_PixState.Context);
+        requestWidgetRefresh(_PixState.Context);
+      }
+      toastUtil.showToast({ message: '已退出登录' });
     } catch (e) {
-      logger.error('Logout failed: ' + e.message);
+      logger.error('Logout failed: ' + (e instanceof Error ? e.message : String(e)));
+      toastUtil.showToast({ message: '退出登录失败，请重试' });
     }
   }
 

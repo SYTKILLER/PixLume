@@ -1,4 +1,4 @@
-import { Context } from '@kit.AbilityKit';
+import { common, Context } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { request } from '@kit.BasicServicesKit';
 import { createLogger } from '../common/utils/Logger';
@@ -8,6 +8,9 @@ import { IllustHistoryTable } from '../common/utils/database/impl/IllustHistoryD
 import { DownloadRecordTable, getDownloadRecordTable } from '../common/utils/database/impl/DownloadRecordTable';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { AppSettings, appSettings } from '../common/entity/SettingsModel';
+import { blockSettings } from '../common/utils/BlockSettings';
+import { networkModeManager } from '../common/utils/network/NetworkModeManager';
+import { requestWidgetRefresh, widgetService } from '../common/utils/widget/WidgetService';
 import IllustHistoryInfo from '../common/entity/IllustHistoryInfo';
 import SearchHistoryInfo from '../common/entity/SearchHistoryInfo';
 import DownloadRecordInfo from '../common/entity/DownloadRecordInfo';
@@ -26,7 +29,7 @@ interface ImportDataStructure {
   downloadRecords?: Array<DownloadRecordInfo>;
   keywords?: Array<TagCollectionInfo>;
   blacklist?: Array<UserBlacklistInfo>;
-  settings?: AppSettings;
+  settings?: Record<string, Object>;
 }
 
 @ObservedV2
@@ -53,15 +56,14 @@ export class AppDataViewModel {
 
   /** 读取文件并解析为严格的 ImportDataStructure */
   private async readJsonFile(uri: string): Promise<ImportDataStructure | null> {
+    let file: fs.File | null = null;
     try {
-      const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
       const stat = fs.statSync(file.fd);
       const buffer = new ArrayBuffer(stat.size);
       fs.readSync(file.fd, buffer);
-      fs.closeSync(file);
       const textDecoder = util.TextDecoder.create('utf-8');
       const jsonStr = textDecoder.decodeToString(new Uint8Array(buffer));
-      logger.info(`[Import] Read JSON start: ${jsonStr.substring(0, 200)}`);
       const parsedObj = JSON.parse(jsonStr) as ImportDataStructure;
       if (parsedObj instanceof Object) {
         logger.info(`[Import] Parsed keys: ${Object.keys(parsedObj).join(',')}`);
@@ -72,6 +74,12 @@ export class AppDataViewModel {
     } catch (e) {
       logger.error('ReadJsonFile failed', e);
       return null;
+    } finally {
+      if (file) {
+        try {
+          fs.closeSync(file);
+        } catch (_e) { /* ignore */ }
+      }
     }
   }
 
@@ -278,13 +286,32 @@ export class AppDataViewModel {
 
   // 偏好设置
   async exportSettings() {
-    await this.saveFile({ settings: appSettings } as Partial<ImportDataStructure>, `PixLume_偏好设置_${this.getDateStr()}.json`);
+    await this.saveFile({ settings: appSettings.toPlainObject() } as Partial<ImportDataStructure>, `PixLume_偏好设置_${this.getDateStr()}.json`);
   }
 
   async importSettings() {
     const data = await this.pickAndReadFile();
-    if (data?.settings && typeof data.settings === 'object') {
-      toastUtil.showToast({ message: '偏好设置导入成功' });
+    if (data?.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+      const applied = appSettings.applyFromPlainObject(data.settings);
+      if (applied === 0) {
+        toastUtil.showToast({ message: '未找到有效的偏好设置项' });
+        return;
+      }
+      // 同步关联状态并落盘
+      blockSettings.blockAI = appSettings.block_ai_illust;
+      if (!appSettings.show_H && appSettings.card_image_source.includes('r18')) {
+        appSettings.card_image_source = 'recommend';
+      }
+      await appSettings.save();
+      networkModeManager.onSettingChanged();
+      networkModeManager.onProxyConfigChanged();
+      if (_PixState.Context) {
+        if (!appSettings.show_H) {
+          widgetService.clearSharedCache(_PixState.Context);
+        }
+        requestWidgetRefresh(_PixState.Context as common.UIAbilityContext);
+      }
+      toastUtil.showToast({ message: `偏好设置导入成功（已应用 ${applied} 项）` });
     } else {
       toastUtil.showToast({ message: '文件格式不正确' });
     }
@@ -343,6 +370,27 @@ export class AppDataViewModel {
     }
   }
 
+  /** 递归删除文件或目录，返回失败计数 */
+  private removePathRecursive(targetPath: string): number {
+    let failed = 0;
+    try {
+      const stat = fs.statSync(targetPath);
+      if (stat.isDirectory()) {
+        const children = fs.listFileSync(targetPath);
+        for (const child of children) {
+          failed += this.removePathRecursive(`${targetPath}/${child}`);
+        }
+        fs.rmdirSync(targetPath);
+      } else {
+        fs.unlinkSync(targetPath);
+      }
+    } catch (e) {
+      failed++;
+      logger.warn(`清理缓存路径失败: ${targetPath}`, e);
+    }
+    return failed;
+  }
+
   /**
    * 清理缓存
    * @param dir 不传则清理全部，传 'ImageKnife' 或 'Pixiv/Pictures' 清理指定目录
@@ -358,32 +406,29 @@ export class AppDataViewModel {
 
     try {
       const cacheDir = `${this.context.filesDir}/${dir}`;
-      if (!fs.accessSync(cacheDir)) {
+      let exists = false;
+      try {
+        exists = fs.accessSync(cacheDir);
+      } catch (_e) {
+        exists = false;
+      }
+      if (!exists) {
         toastUtil.showToast({ message: '目录不存在，无需清理' });
         await this.calculateCacheSize(dir);
         return;
       }
 
       const files = fs.listFileSync(cacheDir);
+      let failedCount = 0;
       for (const file of files) {
-        const filePath = `${cacheDir}/${file}`;
-        try {
-          const stat = fs.statSync(filePath);
-          // ImageKnife 等库可能会有子目录，如果是目录需递归删除，否则直接删文件
-          if (stat.isDirectory()) {
-            // 简易递归删除子目录内容
-            const subFiles = fs.listFileSync(filePath);
-            for (const subFile of subFiles) {
-              fs.unlinkSync(`${filePath}/${subFile}`);
-            }
-          }
-          fs.unlinkSync(filePath);
-        } catch (e) {
-          logger.warn(`清理子文件失败: ${filePath}`, e);
-        }
+        failedCount += this.removePathRecursive(`${cacheDir}/${file}`);
       }
 
-      toastUtil.showToast({ message: '缓存已清理' });
+      if (failedCount === 0) {
+        toastUtil.showToast({ message: '缓存已清理' });
+      } else {
+        toastUtil.showToast({ message: `缓存已清理（${failedCount} 项占用未删除）` });
+      }
       await this.calculateCacheSize(dir);
     } catch (e) {
       toastUtil.showToast({ message: '清理失败' });

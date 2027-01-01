@@ -134,6 +134,10 @@ export class TagCollectionVM {
 
   async addFavorite(name: string, translated: string = ''): Promise<void> {
     const outcome = await tagCollectionService.add(name, TAG_TYPE_FAVORITE, translated);
+    if (outcome.result === TagAddResult.ERROR) {
+      toastUtil.showToast({ message: '操作失败，请重试' });
+      return;
+    }
     if (outcome.result === TagAddResult.DUPLICATE) {
       toastUtil.showToast({ message: `#${TagCollectionVM.safeName(name)} 已在收藏列表中` });
       return;
@@ -148,6 +152,10 @@ export class TagCollectionVM {
 
   async addBlocked(name: string, translated: string = ''): Promise<void> {
     const outcome = await tagCollectionService.add(name, TAG_TYPE_BLOCK, translated);
+    if (outcome.result === TagAddResult.ERROR) {
+      toastUtil.showToast({ message: '操作失败，请重试' });
+      return;
+    }
     if (outcome.result === TagAddResult.DUPLICATE) {
       toastUtil.showToast({ message: `#${TagCollectionVM.safeName(name)} 已在屏蔽列表中` });
       return;

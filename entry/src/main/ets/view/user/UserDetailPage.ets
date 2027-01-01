@@ -135,18 +135,29 @@ struct UserDetail {
           .padding({ left: PixState.PageMarginValue, right: PixState.PageMarginValue })
           .margin({ top: 20, bottom: 10 })
           // 内容区域
-          if (this.uDV.tabIndex === 0 || this.uDV.tabIndex === 1) {
-            // 插画 / 漫画
+          if (this.uDV.tabIndex === 0) {
+            // 插画
             WaterFlowView({
               contentEndOffset: PixState.bottomRectHeight === 0 ? PixState.PageMarginValue : PixState.bottomRectHeight,
               nestedScroll: this.uDV.nestedScrollOptions,
-              illustList: this.uDV.currentIllustList,
-              scroller: this.uDV.flowScroller,
+              illustList: this.uDV.userIllusts,
+              scrollSlot: this.uDV.illustSlot,
               onCardClick: (illust) => {
                 this.uDV.handleIllustClick(illust)
               },
-              onVisibleRange: (start: number, end: number) => {
-                this.uDV.recordFlowVisibleRange(start, end)
+              onReachEnd: () => {
+                this.uDV.loadMoreCurrentData()
+              }
+            })
+          } else if (this.uDV.tabIndex === 1) {
+            // 漫画
+            WaterFlowView({
+              contentEndOffset: PixState.bottomRectHeight === 0 ? PixState.PageMarginValue : PixState.bottomRectHeight,
+              nestedScroll: this.uDV.nestedScrollOptions,
+              illustList: this.uDV.userMangas,
+              scrollSlot: this.uDV.mangaSlot,
+              onCardClick: (illust) => {
+                this.uDV.handleIllustClick(illust)
               },
               onReachEnd: () => {
                 this.uDV.loadMoreCurrentData()
@@ -425,7 +436,7 @@ struct UserDetail {
         this.InfoRow($r('app.string.comment'), this.uDV.userData?.user.comment || '~')
       }
       ListItem() {
-        this.InfoRow('ID', `${this.uDV.userData?.user?.id}` || $r('app.string.unknown'))
+        this.InfoRow('ID', this.uDV.userData?.user?.id ? `${this.uDV.userData.user.id}` : $r('app.string.unknown'))
       }
       ListItem() {
         this.InfoRow($r('app.string.created_date'), this.uDV.userData?.user?.created_date || $r('app.string.unknown'))

@@ -11,7 +11,7 @@ import { preferenceUtil } from '../common/utils/persistence/PreferenceUtil';
 import { appSettings, UISettings } from '../common/entity/SettingsModel';
 import { AccountContext } from '../services/PixivTypes';
 import { homeViewModel } from '../viewmodel/HomeViewModel';
-import { createLogger } from '../common/utils/Logger';
+import { createLogger, Logger } from '../common/utils/Logger';
 import { EventHub, EventKey } from '../common/utils/EventHub';
 import { pixiv } from '../services/PixivService';
 import { ColorUtils } from '../common/utils/ColorUtils';
@@ -45,15 +45,35 @@ const BREAKPOINT_RATIO_PORTRAIT = 1.2;
 export default class EntryAbility extends UIAbility {
   private isFirstStart: boolean = true
   private avoidManager: AvoidanceManager | undefined = undefined;
+  private mainWindow: window.Window | undefined = undefined;
+  private windowSizeChangeCb: ((data: window.Size) => void) | undefined = undefined;
+  private freeWindowModeChangeCb: ((data: boolean) => void) | undefined = undefined;
+  private readonly fetchDataEventCb = () => {
+    this.handleFetchDataEvent();
+  };
   private avoidListener: (avoidance: SmartAvoidance) => void = (newAvoidance) => {
     PixState.bottomRectHeight = newAvoidance.bottom
     PixState.topRectHeight = newAvoidance.top
     PixState.leftAvoidWidth = newAvoidance.left
     PixState.rightAvoidWidth = newAvoidance.right
+    if (_PixState.UIContext) {
+      _PixState.topAvoidAreaHeight_px = _PixState.UIContext.vp2px(newAvoidance.top)
+      _PixState.navigationIndicatorHeight_px = _PixState.UIContext.vp2px(newAvoidance.bottom)
+    }
+  }
+
+  private formatError(e: Object | null | undefined): string {
+    if (e instanceof Error) return e.message;
+    const be = e as BusinessError;
+    if (be && (be.code !== undefined || be.message !== undefined)) {
+      return `code=${be.code ?? ''} msg=${be.message ?? ''}`;
+    }
+    return String(e);
   }
 
   // --- 生命周期 ---
   async onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): Promise<void> {
+    Logger.getInstance().setLevel(this.context.applicationInfo?.debug ? 'DEBUG' : 'WARN');
     this.handleCardRouterWant(want)
     this.handleContinuationWant(want, false)
     try {
@@ -63,7 +83,7 @@ export default class EntryAbility extends UIAbility {
       ContinuationUtil.refreshContinueState();
       logger.info('Init', 'App environment and state initialized successfully.');
     } catch (error) {
-      logger.error(`Init`, `Initialization failed, ${error}`);
+      logger.error(`Init`, `Initialization failed, ${this.formatError(error as Object)}`);
     }
   }
 
@@ -93,6 +113,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    EventHub.off(EventKey.FetchData, this.fetchDataEventCb);
     logger.info('Lifecycle', 'EntryAbility onDestroy');
   }
 
@@ -147,6 +168,19 @@ export default class EntryAbility extends UIAbility {
       this.avoidManager.destroy();
       this.avoidManager = undefined;
     }
+    if (this.mainWindow) {
+      try {
+        if (this.windowSizeChangeCb) {
+          this.mainWindow.off('windowSizeChange', this.windowSizeChangeCb);
+        }
+        if (this.freeWindowModeChangeCb) {
+          this.mainWindow.off('freeWindowModeChange', this.freeWindowModeChangeCb);
+        }
+      } catch (_e) { /* ignore */ }
+      this.windowSizeChangeCb = undefined;
+      this.freeWindowModeChangeCb = undefined;
+      this.mainWindow = undefined;
+    }
     logger.info('Lifecycle', 'EntryAbility onWindowStageWillDestroy');
   }
 
@@ -196,7 +230,7 @@ export default class EntryAbility extends UIAbility {
         logger.info('CardRouterWant', `${target}#${id}`)
       }
     } catch (e) {
-      logger.warn('CardRouterWant', `parse failed: ${JSON.stringify(e)}`)
+      logger.warn('CardRouterWant', `parse failed: ${this.formatError(e as Object)}`)
     }
   }
 
@@ -209,8 +243,8 @@ export default class EntryAbility extends UIAbility {
     _PixState.Context = this.context
     // 初始化首选项
     await preferenceUtil.init(this.context, 'pixlume_preference');
-    // 初始化KV数据库
-    await kvDbUtil.initKVManager(this.context, 'pixlume')
+    // 初始化加密 KV 数据库（首次升级时平滑迁移旧明文库并删除旧库）
+    await kvDbUtil.initEncryptedWithMigration(this.context)
     // 初始化关键词收藏/屏蔽（本地表加载进内存缓存，供列表过滤与详情页高亮）
     tagCollectionService.init(this.context)
     // 初始化作者黑名单（同管线：内存缓存 + 列表过滤）
@@ -225,6 +259,7 @@ export default class EntryAbility extends UIAbility {
     // 覆盖 axiosInstance 与裸 axios 调用（token 端点、更新检查、DoH）
     axios.defaults.adapter = rcpAdapter;
     pixiv.installAdapter(rcpAdapter);
+    pixiv.setOnAccountsChanged(() => accountState.persistAccounts());
 
     // 直连模式探测尽早启动（与后续本地初始化并行），但必须在任何网络请求/图片发出前完成：
     // 关闭模式零开销，自动模式约 2s（普通/直连并行探测），开启模式直接生效并后台刷新节点
@@ -282,9 +317,7 @@ export default class EntryAbility extends UIAbility {
     }
 
     // 注册数据获取事件
-    EventHub.on(EventKey.FetchData, () => {
-      this.handleFetchDataEvent();
-    });
+    EventHub.on(EventKey.FetchData, this.fetchDataEventCb);
   }
 
   /**
@@ -330,7 +363,7 @@ export default class EntryAbility extends UIAbility {
             logger.info('InitAccounts', 'Old token migrated successfully.');
             return;
           } catch (migrateError) {
-            logger.error('InitAccounts', `Old token migration failed: ${JSON.stringify(migrateError)}`);
+            logger.error('InitAccounts', `Old token migration failed: ${this.formatError(migrateError as Object)}`);
             await kvDbUtil.putData('refresh_token', '');
             return;
           }
@@ -341,7 +374,7 @@ export default class EntryAbility extends UIAbility {
         logger.info('InitAccounts', `Multi-account initialized. Count: ${visibleAccounts.length}`);
       }
     } catch (e) {
-      logger.error('InitAccounts', `Account logic error: ${e?.message || JSON.stringify(e)}`);
+      logger.error('InitAccounts', `Account logic error: ${this.formatError(e as Object)}`);
     }
   }
 
@@ -381,19 +414,15 @@ export default class EntryAbility extends UIAbility {
    */
   private async backgroundSyncData() {
     try {
-      // 后台静默刷新当前激活账号的 Token
+      // 后台静默刷新当前激活账号的 Token（走单飞锁，自动持久化且不抢占活跃账号）
       const activeAccount = pixiv.getActiveAccount();
       if (activeAccount?.refreshToken) {
         try {
           logger.info('BackgroundSync', 'Silently refreshing active token in background...');
-          const updatedAccount = await pixiv.loginWithRefreshToken(activeAccount.refreshToken);
-          const allAccounts = pixiv.getAllAccounts();
-          const index = allAccounts.findIndex((a: AccountContext) => a.userId === updatedAccount.userId);
-          if (index !== -1) allAccounts[index] = updatedAccount;
-          await accountState.persistAccounts();
+          await pixiv.refreshAuthToken();
           logger.info('BackgroundSync', 'Silent refresh successful.');
         } catch (refreshError) {
-          logger.warn('BackgroundSync', `Silent refresh failed: ${JSON.stringify(refreshError)}`);
+          logger.warn('BackgroundSync', `Silent refresh failed: ${this.formatError(refreshError as Object)}`);
         }
       }
 
@@ -407,8 +436,7 @@ export default class EntryAbility extends UIAbility {
         PixState.currentUser = full.user;
         if (email) PixState.currentUser.mail_address = email;
         pixiv.updateAccountUser(currentUser.id.toString(), PixState.currentUser);
-        const allAccounts = pixiv.getAllAccounts();
-        await kvDbUtil.putData('pixiv_accounts', JSON.stringify(allAccounts));
+        await accountState.persistAccounts();
       }
 
       // 加载主页内容 (展示骨架屏)
@@ -418,7 +446,7 @@ export default class EntryAbility extends UIAbility {
         await homeViewModel.loadHomeData();
       }
     } catch (e) {
-      logger.error('BackgroundSync', `Error: ${e?.message || JSON.stringify(e)}`);
+      logger.error('BackgroundSync', `Error: ${this.formatError(e as Object)}`);
     }
   }
 
@@ -493,8 +521,8 @@ export default class EntryAbility extends UIAbility {
    * 注册窗口大小与模式变化监听
    */
   private registerWindowListeners(windowClass: window.Window, UIContext: UIContext) {
-    // 监听窗口大小变化
-    windowClass.on('windowSizeChange', async (data) => {
+    this.mainWindow = windowClass;
+    this.windowSizeChangeCb = async (data: window.Size) => {
       logger.info('WindowChange', 'Succeeded in enabling the listener for window size changes. Data: ' + JSON.stringify(data))
       let WindowWidth = UIContext.px2vp(data.width)!
       let WindowHeight = UIContext.px2vp(data.height)!
@@ -506,17 +534,19 @@ export default class EntryAbility extends UIAbility {
 
       this.onWidthBpChange(UIContext)
       this.onHeightBpChange(WindowHeight, WindowWidth)
-    });
+    };
+    windowClass.on('windowSizeChange', this.windowSizeChangeCb);
 
     // 窗口模式状态监听
     try {
-      windowClass.on('freeWindowModeChange', (data) => {
+      this.freeWindowModeChangeCb = (data: boolean) => {
         PixState.windowMode = data
         this.onWindowModeChange(windowClass)
-        console.debug(`WindowMode 当前窗口状态：${PixState.windowMode}`)
-      });
+        logger.debug(`WindowMode 当前窗口状态：${PixState.windowMode}`)
+      };
+      windowClass.on('freeWindowModeChange', this.freeWindowModeChangeCb);
     } catch (exception) {
-      console.error(`Failed to enable the listener for free window mode changes. Cause code: ${exception.code}, message: ${exception.message}`);
+      logger.error(`Failed to enable the listener for free window mode changes: ${this.formatError(exception as Object)}`);
     }
   }
 
@@ -526,6 +556,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   private onHeightBpChange(WindowHeight: number, WindowWidth: number) {
+    if (WindowWidth <= 0) {
+      return;
+    }
     let heightBp = 0
     const WindowAspectRatio = WindowHeight / WindowWidth
     // 重写高度断点
@@ -560,7 +593,7 @@ export default class EntryAbility extends UIAbility {
       }
       logger.info("WindowMode", `当前为PC窗口模式 bottom: ${PixState.bottomRectHeight} mode: ${PixState.windowMode}`)
     } catch (exception) {
-      logger.error("WindowMode", `#onWindowModeChange error: ${JSON.stringify(exception)}`)
+      logger.error("WindowMode", `#onWindowModeChange error: ${this.formatError(exception as Object)}`)
       logger.info("WindowMode", `当前为普通窗口模式 bottom: ${PixState.bottomRectHeight} mode: ${PixState.windowMode}`)
     }
   }

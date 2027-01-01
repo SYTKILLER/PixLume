@@ -15,13 +15,44 @@ export interface LogEntry {
 export type LogCallback = (log: LogEntry) => void;
 
 
+const SENSITIVE_KEY_PATTERN = /(token|password|passwd|secret|authorization|cookie|mail_address|proxy_pass)/i;
+
+function redactSensitiveString(text: string): string {
+  return text
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***')
+    .replace(/(["']?(?:access_?token|refresh_?token|password|passWord|client_secret|hash_secret|authorization|cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, '$1***');
+}
+
+function sanitizeLogData(value: any, depth: number = 0, seen: Set<any> = new Set()): any {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return redactSensitiveString(value);
+  }
+  if (typeof value !== 'object') return value;
+  if (depth >= 4) return '[MaxDepth]';
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map(item => sanitizeLogData(item, depth + 1, seen));
+  }
+  const out: Record<string, any> = {};
+  for (const key of Object.keys(value)) {
+    if (SENSITIVE_KEY_PATTERN.test(key)) {
+      out[key] = '***';
+    } else {
+      out[key] = sanitizeLogData(value[key], depth + 1, seen);
+    }
+  }
+  return out;
+}
+
 /**
  * 日志工具
  */
 export class Logger {
   private static instance: Logger;
   private callbacks: LogCallback[] = [];
-  private currentLevel: number = 0; // DEBUG级别
+  private currentLevel: number = 2; // 默认 WARN；Debug 环境由 EntryAbility/WidgetService 显式开启 DEBUG
 
   private constructor() {}
 
@@ -88,21 +119,19 @@ export class Logger {
 
   private logToConsole(log: LogEntry): void {
     const timeStr = log.timestamp.toLocaleTimeString();
-    // 构建基础消息部分
-    let message = `[${timeStr}] ${log.level} [${log.category}] ${log.message}`;
+    // 构建基础消息部分（脱敏可能误拼接的凭证）
+    let message = `[${timeStr}] ${log.level} [${log.category}] ${redactSensitiveString(log.message)}`;
 
-    // 当 data 存在且不为 null 时，尝试序列化
+    // 当 data 存在且不为 null 时，尝试脱敏后序列化
     if (log.data !== undefined && log.data !== null) {
       try {
-        const serializedData = JSON.stringify(log.data);
-        // 检查序列化结果是否有效（防止函数、Symbol等返回undefined）
+        const sanitized = sanitizeLogData(log.data);
+        const serializedData = typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
         if (serializedData !== undefined) {
-          // 在一切正常时，追加一个空格和序列化后的数据
           message += ` ${serializedData}`;
         }
       } catch (error) {
-        // 如果数据是循环引用等无法序列化的对象，JSON.stringify会抛出异常
-        message += ` [无法序列化的数据: ${error.message}]`;
+        message += ` [无法序列化的数据: ${error?.message ?? String(error)}]`;
       }
     }
 

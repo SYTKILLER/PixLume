@@ -1,6 +1,6 @@
 import { DetailPageParams } from "../common/entity/DetailEntity";
 import { PixState } from "../entryability/AppState";
-import { PixivIllust, UserPreview } from "../services/PixivTypes";
+import { PixivIllust, SearchUserResult, UserPreview } from "../services/PixivTypes";
 import { createLogger } from "../common/utils/Logger";
 import { pixiv } from "../services/PixivService";
 
@@ -82,8 +82,11 @@ class FollowViewModel {
     }
   }
 
+  private loadEpoch: number = 0;
+
   // 强制重置并重新加载 (用于切换账号)
   public resetAndLoad() {
+    this.loadEpoch++;
     // 原地重置（页面 UI 持有各筛选页实例的引用，不能整体替换数组）
     for (const page of this.userPages) {
       page.users = [];
@@ -126,6 +129,7 @@ class FollowViewModel {
     }
     if (!isLoadMore && page.loaded && !force) return;
     if (isLoadMore && (this.isLoadingMore || !this.hasMoreOf(index))) return;
+    const epoch = this.loadEpoch;
     if (isLoadMore) this.isLoadingMore = true;
     page.isLoading = true;
     const task = (async () => {
@@ -133,29 +137,45 @@ class FollowViewModel {
         const userId = PixState.currentUser?.id || 0;
         let newData: UserPreview[] = [];
         if (index === 0) {
-          // 并行请求公开和私密，合并数据 (先公开后私密)
-          const results = await Promise.all([
-            pixiv.getUserFollowing(userId, 'public', isLoadMore ? page.nextUrlPublic : undefined),
-            pixiv.getUserFollowing(userId, 'private', isLoadMore ? page.nextUrlPrivate : undefined)
-          ]);
+          const emptyUserRes: SearchUserResult = { user_previews: [], next_url: null };
+          const pubPromise = (!isLoadMore || page.nextUrlPublic)
+            ? pixiv.getUserFollowing(userId, 'public', isLoadMore ? page.nextUrlPublic : undefined)
+            : Promise.resolve(emptyUserRes);
+          const privPromise = (!isLoadMore || page.nextUrlPrivate)
+            ? pixiv.getUserFollowing(userId, 'private', isLoadMore ? page.nextUrlPrivate : undefined)
+            : Promise.resolve(emptyUserRes);
+          const results = await Promise.all([pubPromise, privPromise]);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPublic = results[0].next_url || '';
           page.nextUrlPrivate = results[1].next_url || '';
-          // 按来源标注关注方式，供列表项显示 公开/私密 状态
           (results[0].user_previews || []).forEach(u => u.restrict = 'public');
           (results[1].user_previews || []).forEach(u => u.restrict = 'private');
           newData = [...(results[0].user_previews || []), ...(results[1].user_previews || [])];
         } else if (index === 1) {
           const res = await pixiv.getUserFollowing(userId, 'public', isLoadMore ? page.nextUrlPublic : undefined);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPublic = res.next_url || '';
           newData = res.user_previews || [];
           newData.forEach(u => u.restrict = 'public');
         } else {
           const res = await pixiv.getUserFollowing(userId, 'private', isLoadMore ? page.nextUrlPrivate : undefined);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPrivate = res.next_url || '';
           newData = res.user_previews || [];
           newData.forEach(u => u.restrict = 'private');
         }
-        page.users = isLoadMore ? [...page.users, ...newData] : newData;
+        if (isLoadMore) {
+          const existingIds = new Set(page.users.map(u => u.user.id));
+          page.users = [...page.users, ...newData.filter(u => u?.user && !existingIds.has(u.user.id))];
+        } else {
+          const seen = new Set<number>();
+          page.users = newData.filter(u => {
+            const uid = u?.user?.id;
+            if (uid === undefined || seen.has(uid)) return false;
+            seen.add(uid);
+            return true;
+          });
+        }
         page.loaded = true;
         logger.debug(`[loadFollowPage] Filter: ${index}, Loaded ${newData.length} users.`);
       } catch (e) {

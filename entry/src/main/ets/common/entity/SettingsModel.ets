@@ -114,93 +114,183 @@ export class AppSettings {
   // 桌面卡片图片来源：recommend=推荐 / follow=动态 / rank:<mode>=排行页榜单
   @Trace card_image_source: string = 'recommend'
 
+  private isLoadingFromDisk: boolean = false;
+
   constructor() {}
 
   public async load(): Promise<void> {
+    this.isLoadingFromDisk = true;
     try {
       const jsonStr: string = await preferenceUtil.get<string>(AppConstants.KEY_APP_SETTINGS, "");
       if (!jsonStr) return;
       const json: Record<string, Object> = JSON.parse(jsonStr);
 
-      this.max_download_count = (json["max_download_count"] as string) ?? this.max_download_count;
-      this.image_preview_quality = (json["image_preview_quality"] as string) ?? this.image_preview_quality;
-      this.image_detail_quality = (json["image_detail_quality"] as string) ?? this.image_detail_quality;
-      this.image_view_quality = (json["image_view_quality"] as string) ?? this.image_view_quality;
-      this.rank_modes = (json["rank_modes"] as string[]) ?? this.rank_modes;
-      this.file_name = (json["file_name"] as string) ?? this.file_name;
-      this.share_text = (json["share_text"] as string) ?? this.share_text;
-      this.show_ai_sign = (json["show_ai_sign"] as boolean) ?? this.show_ai_sign;
-      this.show_illust_title = (json["show_illust_title"] as boolean) ?? this.show_illust_title;
-      this.block_ai_illust = (json["block_ai_illust"] as boolean) ?? this.block_ai_illust;
-      this.show_H = (json["show_H"] as boolean) ?? this.show_H;
-      this.private_collecting = (json["private_collecting"] as boolean) ?? this.private_collecting;
-      this.follow_after_collecting = (json["follow_after_collecting"] as boolean) ?? this.follow_after_collecting;
-      this.download_after_collecting = (json["download_after_collecting"] as boolean) ?? this.download_after_collecting;
-      this.collecting_when_download = (json["collecting_when_download"] as boolean) ?? this.collecting_when_download;
-      this.swiper_browsing = (json["swiper_browsing"] as boolean) ?? this.swiper_browsing;
-      this.show_thumbnail = (json["show_thumbnail"] as boolean) ?? this.show_thumbnail;
-      this.novel_mode = (json["novel_mode"] as boolean) ?? this.novel_mode;
-      this.direct_connect_mode = (json["direct_connect_mode"] as string) ?? this.direct_connect_mode;
-      this.proxy_enabled = (json["proxy_enabled"] as boolean) ?? this.proxy_enabled;
-      this.proxy_scheme = (json["proxy_scheme"] as string) ?? this.proxy_scheme;
-      this.proxy_host = (json["proxy_host"] as string) ?? this.proxy_host;
-      this.proxy_port = (json["proxy_port"] as string) ?? this.proxy_port;
-      this.speed_test_pool = (json["speed_test_pool"] as string) ?? this.speed_test_pool;
-      this.image_search_source = (json["image_search_source"] as string) ?? this.image_search_source;
-      this.app_continuation = (json["app_continuation"] as boolean) ?? this.app_continuation;
-      this.account_sync = (json["account_sync"] as boolean) ?? this.account_sync;
-      this.novel_font_size = (json["novel_font_size"] as number) ?? this.novel_font_size;
-      this.novel_line_height = (json["novel_line_height"] as number) ?? this.novel_line_height;
-      this.novel_flip_mode = (json["novel_flip_mode"] as string) ?? this.novel_flip_mode;
-      this.novel_volume_paging = (json["novel_volume_paging"] as boolean) ?? this.novel_volume_paging;
-      this.novel_export_format = (json["novel_export_format"] as string) ?? this.novel_export_format;
-      this.card_image_source = (json["card_image_source"] as string) ?? this.card_image_source;
+      this.applyFromPlainObject(json);
 
       console.info("[AppSettings] App配置加载成功");
     } catch (e) {
       console.error("[AppSettings] JSON 解析失败，使用默认配置", e);
+    } finally {
+      this.isLoadingFromDisk = false;
     }
   }
 
-  @Monitor('swiper_browsing', 'show_thumbnail', 'rank_modes', 'novel_mode')
+  /** 导出纯数据对象（剔除 ArkUI V2 观察代理，防止导出文件出现 __ob_ 字段） */
+  public toPlainObject(): Record<string, Object> {
+    return {
+      "max_download_count": this.max_download_count,
+      "image_preview_quality": this.image_preview_quality,
+      "image_detail_quality": this.image_detail_quality,
+      "image_view_quality": this.image_view_quality,
+      "rank_modes": [...this.rank_modes],
+      "novel_rank_modes": [...this.novel_rank_modes],
+      "file_name": this.file_name,
+      "share_text": this.share_text,
+      "show_ai_sign": this.show_ai_sign,
+      "show_illust_title": this.show_illust_title,
+      "block_ai_illust": this.block_ai_illust,
+      "show_H": this.show_H,
+      "private_collecting": this.private_collecting,
+      "follow_after_collecting": this.follow_after_collecting,
+      "download_after_collecting": this.download_after_collecting,
+      "collecting_when_download": this.collecting_when_download,
+      "swiper_browsing": this.swiper_browsing,
+      "show_thumbnail": this.show_thumbnail,
+      "novel_mode": this.novel_mode,
+      "direct_connect_mode": this.direct_connect_mode,
+      "proxy_enabled": this.proxy_enabled,
+      "proxy_scheme": this.proxy_scheme,
+      "proxy_host": this.proxy_host,
+      "proxy_port": this.proxy_port,
+      "speed_test_pool": this.speed_test_pool,
+      "image_search_source": this.image_search_source,
+      "app_continuation": this.app_continuation,
+      "account_sync": this.account_sync,
+      "novel_font_size": this.novel_font_size,
+      "novel_line_height": this.novel_line_height,
+      "novel_flip_mode": this.novel_flip_mode,
+      "novel_volume_paging": this.novel_volume_paging,
+      "novel_export_format": this.novel_export_format,
+      "card_image_source": this.card_image_source
+    };
+  }
+
+  /** 按白名单字段做类型校验后写回配置（供 load 与偏好设置导入共用） */
+  public applyFromPlainObject(json: Record<string, Object>): number {
+    let applied = 0;
+    const readStr = (key: string): string | undefined => {
+      const v = json[key];
+      return typeof v === 'string' ? v : undefined;
+    };
+    const readBool = (key: string): boolean | undefined => {
+      const v = json[key];
+      return typeof v === 'boolean' ? v : undefined;
+    };
+    const readNum = (key: string): number | undefined => {
+      const v = json[key];
+      return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+    };
+    const readStrArr = (key: string): string[] | undefined => {
+      const v = json[key];
+      if (!Array.isArray(v)) return undefined;
+      const out: string[] = [];
+      for (const item of (v as Object[])) {
+        if (typeof item === 'string') {
+          out.push(item);
+        }
+      }
+      return out;
+    };
+
+    const sMaxDl = readStr('max_download_count');
+    if (sMaxDl !== undefined) { this.max_download_count = sMaxDl; applied++; }
+    const sPrev = readStr('image_preview_quality');
+    if (sPrev !== undefined) { this.image_preview_quality = sPrev; applied++; }
+    const sDetail = readStr('image_detail_quality');
+    if (sDetail !== undefined) { this.image_detail_quality = sDetail; applied++; }
+    const sView = readStr('image_view_quality');
+    if (sView !== undefined) { this.image_view_quality = sView; applied++; }
+    const aRank = readStrArr('rank_modes');
+    if (aRank !== undefined) { this.rank_modes = aRank; applied++; }
+    const aNovelRank = readStrArr('novel_rank_modes');
+    if (aNovelRank !== undefined) { this.novel_rank_modes = aNovelRank; applied++; }
+    const sFile = readStr('file_name');
+    if (sFile !== undefined) { this.file_name = sFile; applied++; }
+    const sShare = readStr('share_text');
+    if (sShare !== undefined) { this.share_text = sShare; applied++; }
+    const bAi = readBool('show_ai_sign');
+    if (bAi !== undefined) { this.show_ai_sign = bAi; applied++; }
+    const bTitle = readBool('show_illust_title');
+    if (bTitle !== undefined) { this.show_illust_title = bTitle; applied++; }
+    const bBlockAi = readBool('block_ai_illust');
+    if (bBlockAi !== undefined) { this.block_ai_illust = bBlockAi; applied++; }
+    const bH = readBool('show_H');
+    if (bH !== undefined) { this.show_H = bH; applied++; }
+    const bPriv = readBool('private_collecting');
+    if (bPriv !== undefined) { this.private_collecting = bPriv; applied++; }
+    const bFollow = readBool('follow_after_collecting');
+    if (bFollow !== undefined) { this.follow_after_collecting = bFollow; applied++; }
+    const bDlAfter = readBool('download_after_collecting');
+    if (bDlAfter !== undefined) { this.download_after_collecting = bDlAfter; applied++; }
+    const bColWhen = readBool('collecting_when_download');
+    if (bColWhen !== undefined) { this.collecting_when_download = bColWhen; applied++; }
+    const bSwiper = readBool('swiper_browsing');
+    if (bSwiper !== undefined) { this.swiper_browsing = bSwiper; applied++; }
+    const bThumb = readBool('show_thumbnail');
+    if (bThumb !== undefined) { this.show_thumbnail = bThumb; applied++; }
+    const bNovel = readBool('novel_mode');
+    if (bNovel !== undefined) { this.novel_mode = bNovel; applied++; }
+    const sDirect = readStr('direct_connect_mode');
+    if (sDirect !== undefined) { this.direct_connect_mode = sDirect; applied++; }
+    const bProxy = readBool('proxy_enabled');
+    if (bProxy !== undefined) { this.proxy_enabled = bProxy; applied++; }
+    const sProxyScheme = readStr('proxy_scheme');
+    if (sProxyScheme !== undefined) { this.proxy_scheme = sProxyScheme; applied++; }
+    const sProxyHost = readStr('proxy_host');
+    if (sProxyHost !== undefined) { this.proxy_host = sProxyHost; applied++; }
+    const sProxyPort = readStr('proxy_port');
+    if (sProxyPort !== undefined) { this.proxy_port = sProxyPort; applied++; }
+    const sSpeed = readStr('speed_test_pool');
+    if (sSpeed !== undefined) { this.speed_test_pool = sSpeed; applied++; }
+    const sImgSearch = readStr('image_search_source');
+    if (sImgSearch !== undefined) { this.image_search_source = sImgSearch; applied++; }
+    const bCont = readBool('app_continuation');
+    if (bCont !== undefined) { this.app_continuation = bCont; applied++; }
+    const bSync = readBool('account_sync');
+    if (bSync !== undefined) { this.account_sync = bSync; applied++; }
+    const nFont = readNum('novel_font_size');
+    if (nFont !== undefined) { this.novel_font_size = nFont; applied++; }
+    const nLine = readNum('novel_line_height');
+    if (nLine !== undefined) { this.novel_line_height = nLine; applied++; }
+    const sFlip = readStr('novel_flip_mode');
+    if (sFlip !== undefined) { this.novel_flip_mode = sFlip; applied++; }
+    const bVol = readBool('novel_volume_paging');
+    if (bVol !== undefined) { this.novel_volume_paging = bVol; applied++; }
+    const sExp = readStr('novel_export_format');
+    if (sExp !== undefined) { this.novel_export_format = sExp; applied++; }
+    const sCard = readStr('card_image_source');
+    if (sCard !== undefined) { this.card_image_source = sCard; applied++; }
+    return applied;
+  }
+
+  @Monitor(
+    'swiper_browsing', 'show_thumbnail', 'rank_modes', 'novel_rank_modes', 'novel_mode',
+    'max_download_count', 'image_preview_quality', 'image_detail_quality', 'image_view_quality',
+    'file_name', 'share_text', 'show_ai_sign', 'show_illust_title', 'block_ai_illust',
+    'show_H', 'private_collecting', 'follow_after_collecting', 'download_after_collecting',
+    'collecting_when_download', 'direct_connect_mode', 'proxy_enabled', 'proxy_scheme',
+    'proxy_host', 'proxy_port', 'speed_test_pool', 'image_search_source',
+    'app_continuation', 'account_sync', 'novel_font_size', 'novel_line_height',
+    'novel_flip_mode', 'novel_volume_paging', 'novel_export_format', 'card_image_source'
+  )
+  public onSettingFieldChanged(): void {
+    if (this.isLoadingFromDisk) return;
+    this.save();
+  }
+
   public async save(): Promise<void> {
     try {
-      const data: Record<string, Object> = {
-        "max_download_count": this.max_download_count,
-        "image_preview_quality": this.image_preview_quality,
-        "image_detail_quality": this.image_detail_quality,
-        "image_view_quality": this.image_view_quality,
-        "rank_modes": this.rank_modes,
-        "file_name": this.file_name,
-        "share_text": this.share_text,
-        "show_ai_sign": this.show_ai_sign,
-        "show_illust_title": this.show_illust_title,
-        "block_ai_illust": this.block_ai_illust,
-        "show_H": this.show_H,
-        "private_collecting": this.private_collecting,
-        "follow_after_collecting": this.follow_after_collecting,
-        "download_after_collecting": this.download_after_collecting,
-        "collecting_when_download": this.collecting_when_download,
-        "swiper_browsing": this.swiper_browsing,
-        "show_thumbnail": this.show_thumbnail,
-        "novel_mode": this.novel_mode,
-        "direct_connect_mode": this.direct_connect_mode,
-        "proxy_enabled": this.proxy_enabled,
-        "proxy_scheme": this.proxy_scheme,
-        "proxy_host": this.proxy_host,
-        "proxy_port": this.proxy_port,
-        "speed_test_pool": this.speed_test_pool,
-        "image_search_source": this.image_search_source,
-        "app_continuation": this.app_continuation,
-        "account_sync": this.account_sync,
-        "novel_font_size": this.novel_font_size,
-        "novel_line_height": this.novel_line_height,
-        "novel_flip_mode": this.novel_flip_mode,
-        "novel_volume_paging": this.novel_volume_paging,
-        "novel_export_format": this.novel_export_format,
-        "card_image_source": this.card_image_source
-      };
-      const jsonStr: string = JSON.stringify(data);
+      const jsonStr: string = JSON.stringify(this.toPlainObject());
       await preferenceUtil.put(AppConstants.KEY_APP_SETTINGS, jsonStr);
     } catch (error) {
       console.error("[AppSettings] 保存失败:", error);
@@ -208,46 +298,50 @@ export class AppSettings {
   }
 
   public async reset(): Promise<void> {
+    this.isLoadingFromDisk = true;
     try {
       // 重置 App 配置
       this.max_download_count = '5';
       this.image_preview_quality = 'medium';
       this.image_detail_quality = 'large';
       this.image_view_quality = 'original';
-      this.rank_modes = []
+      this.rank_modes = [];
+      this.novel_rank_modes = [];
       this.file_name = FunctionConstants.DEFAULT_SAVE_FORMAT;
       this.share_text = FunctionConstants.DEFAULT_SHARE_FORMAT;
       this.show_ai_sign = true;
       this.show_illust_title = false;
       this.block_ai_illust = false;
       this.show_H = false;
-      this.private_collecting = false
+      this.private_collecting = false;
       this.follow_after_collecting = false;
       this.download_after_collecting = false;
       this.collecting_when_download = false;
       this.swiper_browsing = true;
       this.show_thumbnail = false;
-      this.novel_mode = false
-      this.direct_connect_mode = 'auto'
-      this.proxy_enabled = false
-      this.proxy_scheme = 'http'
-      this.proxy_host = ''
-      this.proxy_port = ''
-      this.speed_test_pool = ''
-      this.image_search_source = 'saucenao'
-      this.app_continuation = true
-      this.account_sync = true
-      this.novel_font_size = 18
-      this.novel_line_height = 1.8
-      this.novel_flip_mode = 'simulation'
-      this.novel_volume_paging = false
-      this.novel_export_format = 'epub'
-      this.card_image_source = 'recommend'
+      this.novel_mode = false;
+      this.direct_connect_mode = 'auto';
+      this.proxy_enabled = false;
+      this.proxy_scheme = 'http';
+      this.proxy_host = '';
+      this.proxy_port = '';
+      this.speed_test_pool = '';
+      this.image_search_source = 'saucenao';
+      this.app_continuation = true;
+      this.account_sync = true;
+      this.novel_font_size = 18;
+      this.novel_line_height = 1.8;
+      this.novel_flip_mode = 'simulation';
+      this.novel_volume_paging = false;
+      this.novel_export_format = 'epub';
+      this.card_image_source = 'recommend';
 
-      this.save()
+      await this.save();
       console.info("[AppSettings] App配置已恢复默认");
     } catch (error) {
       console.error("[AppSettings] 重置失败:", error);
+    } finally {
+      this.isLoadingFromDisk = false;
     }
   }
 

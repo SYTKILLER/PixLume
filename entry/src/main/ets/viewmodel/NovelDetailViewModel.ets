@@ -141,7 +141,8 @@ export class NovelDetailViewModel {
   }
 
   get hasNext(): boolean {
-    return this.nextNovel !== null;
+    const next = this.nextNovel;
+    return next !== null && next.viewable;
   }
 
   get nextNovel(): PrevNovel | null {

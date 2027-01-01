@@ -9,6 +9,7 @@ import { LengthMetrics, curves, window } from "@kit.ArkUI";
 import UIConstants from "../common/constants/UIConstants";
 import { homeViewModel } from "../viewmodel/HomeViewModel";
 import { DetailPageParams, IIllustSwiperProvider } from "../common/entity/DetailEntity";
+import { flowHighlightState } from "../common/utils/FlowScrollUtil";
 import { UserItem } from "../components/UserItem";
 import { PixivImageViewer } from "../components/ImageViewer";
 import { UgoiraPlayer } from "../components/UgoiraPlayer";
@@ -23,7 +24,8 @@ import { createLogger } from "../common/utils/Logger";
 import { CommentPanel } from "./CommentPanel";
 import { toastUtil } from "../common/utils/ToastUtils";
 import { tagCollectionVM } from "../viewmodel/TagCollectionVM";
-import { isAIIllust } from "../common/utils/IllustUtils";
+import { isAIIllust, isUgoiraIllust } from "../common/utils/IllustUtils";
+import { FunctionConstants } from "../common/constants/FunctionConstants";
 import { EmptyStateView } from "../components/CommonWidgets";
 import { BookmarkSheet, BookmarkResult } from "../components/BookmarkSheet";
 import { ErrorStateView } from "../components/ErrorStateView";
@@ -62,7 +64,12 @@ struct IllustDetail {
   // 子页上报过的详情缓存（含 Swiper 预载页）：分享按钮按当前页 id 取用
   private detailCache: Map<number, PixivIllust> = new Map()
   private sharedId: string = ''
+  private navPageId: string = ''
   private longTakeAnimationProperties: LongTakeAnimationProperties = new LongTakeAnimationProperties();
+  // 是否已触发过底层瀑布流幕后滚动（用于判断是否需要重算一镜到底原卡片坐标）
+  private hasUnderlyingScrolled: boolean = false
+  // 退场前幂等校准守卫
+  private didSyncBeforeExit: boolean = false
   // 看图沉浸前保存的系统栏属性，退出时原样恢复（兼容深浅色模式）
   private savedBarProps: window.SystemBarProperties | undefined = undefined
 
@@ -89,11 +96,25 @@ struct IllustDetail {
     }
   }
 
+  aboutToDisappear(): void {
+    if (this.navPageId) {
+      CustomTransition.getInstance().unRegisterNavParam(this.navPageId);
+      this.navPageId = '';
+    }
+    if (this.savedBarProps && _PixState.window) {
+      try {
+        _PixState.window.setWindowSystemBarProperties(this.savedBarProps);
+      } catch (_e) { /* ignore */ }
+      this.savedBarProps = undefined;
+    }
+  }
+
   build() {
     NaviContainer({
       title: this.illustTitle,
       // 看图即沉浸：隐藏页面标题栏，让全屏查看器铺满窗口
       hideTitleBar: this.showLargeImage,
+      longTake: this.longTakeAnimationProperties,
       buttons: this.detailButtons(),
       content: () => { this.Content() },
       onReady: (ctx) => {
@@ -108,12 +129,25 @@ struct IllustDetail {
         }
         return false
       },
-      onNaviDisAppear: () => {
-        // 返回来源列表页前，把最后浏览的作品 id 回调给数据源（列表页据此自动滚动定位；
-        // pop 转场完成后才触发，避开长图转场动画期间列表移动导致动画终点错位）
+      onNaviWillDisappear: () => {
+        if (this.didSyncBeforeExit) return;
+        this.didSyncBeforeExit = true;
         const lastId = this.currentDetailId();
-        logger.info(`DetailDisAppear provider=${!!this.swiperProvider} lastId=${lastId}`);
-        this.swiperProvider?.onLastViewed?.(lastId);
+        logger.info(`DetailWillDisappear provider=${!!this.swiperProvider} lastId=${lastId} scrolled=${this.hasUnderlyingScrolled}`);
+        this.syncUnderlyingPosition(lastId);
+        if (this.hasUnderlyingScrolled && lastId === this.initialId) {
+          this.longTakeAnimationProperties.refreshCardRect();
+        }
+        if (this.swiperProvider && lastId > 0 && lastId !== this.initialId) {
+          flowHighlightState.trigger(lastId);
+        }
+      },
+      onNaviDisAppear: () => {
+        logger.info(`DetailDisAppear provider=${!!this.swiperProvider} lastId=${this.currentDetailId()}`);
+        if (this.navPageId) {
+          CustomTransition.getInstance().unRegisterNavParam(this.navPageId);
+          this.navPageId = '';
+        }
         homeViewModel.restoreIllustVisibility();
         SnapShotUtils.clear();
       },
@@ -177,11 +211,19 @@ struct IllustDetail {
       this.longTakeAnimationProperties.setFinalStatus();
       return;
     }
+    if (this.navPageId && this.navPageId !== pageId) {
+      CustomTransition.getInstance().unRegisterNavParam(this.navPageId);
+    }
+    this.navPageId = pageId;
     this.sharedId = CardUtil.getPostPageImageId(fromId) || fromId;
 
-    this.longTakeAnimationProperties.init(fromId, () => {
-      homeViewModel.restoreIllustVisibility();
-    });
+    this.longTakeAnimationProperties.init(
+      fromId,
+      () => {
+        homeViewModel.restoreIllustVisibility();
+      },
+      () => this.currentDetailId() === this.initialId && !!SnapShotUtils.pixelMap
+    );
 
     CustomTransition.getInstance().registerNavParam(pageId, 2000, (proxy: NavigationTransitionProxy) => {
       this.longTakeAnimationProperties.doAnimation(proxy);
@@ -229,6 +271,7 @@ struct IllustDetail {
         const id = this.swiperIds[index];
         if (id) {
           recordIllustViewHistory(id);
+          this.syncUnderlyingPosition(id);
         }
       })
       .width('100%')
@@ -251,6 +294,16 @@ struct IllustDetail {
       })
         .width('100%')
         .height('100%')
+    }
+  }
+
+  /** 幕后静默同步来源瀑布流位置 */
+  private syncUnderlyingPosition(id: number): void {
+    if (id <= 0 || !this.swiperProvider?.onSyncPosition) {
+      return;
+    }
+    if (this.swiperProvider.onSyncPosition(id)) {
+      this.hasUnderlyingScrolled = true;
     }
   }
 
@@ -850,8 +903,10 @@ struct IllustDetailContent {
               imageUrl: item.image_urls.square_medium,
               imageAspectRatio: 1,
               imageBorder: { radius: UIConstants.RADIUS_ITEM },
-              // AI 角标 / 页数角标：与瀑布流卡片保持一致（屏蔽词作品已在数据层移除）
+              // R-18 遮罩 / AI 角标 / GIF 角标 / 页数角标：与瀑布流卡片保持一致
+              showHTips: shouldShowRelatedHTips(item),
               showAISign: isAIIllust(item),
+              showGifSign: isUgoiraIllust(item),
               pageCount: item.page_count
             })
           }
@@ -907,5 +962,12 @@ struct IllustDetailContent {
     .borderRadius(12)
   }
 
+}
+
+function shouldShowRelatedHTips(illust: PixivIllust): boolean {
+  if (appSettings.show_H) return false;
+  if ((illust.x_restrict ?? 0) > 0) return true;
+  if (!illust.tags || illust.tags.length === 0) return false;
+  return illust.tags.some(tag => FunctionConstants.R18_TAG.includes(tag.name));
 }
 

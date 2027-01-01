@@ -19,6 +19,13 @@ export struct CommentPanel {
     this.vm.init(this.type, this.targetId);
   }
 
+  @Monitor('targetId', 'type')
+  onTargetChanged() {
+    if (this.targetId > 0) {
+      this.vm.init(this.type, this.targetId);
+    }
+  }
+
   build() {
     Column() {
       // 顶部标题栏
@@ -195,11 +202,14 @@ export struct CommentPanel {
 
         // 评论正文（文本或贴图）
         if (comment.stamp) {
-          // 贴图评论
-          Image(comment.stamp.stamp_url)
-            .width(80)
-            .aspectRatio(1)
-            .borderRadius(4)
+          // 贴图评论：走 PixivImageComponent 携带 Referer 与缓存管线
+          PixivImageComponent({
+            imageUrl: comment.stamp.stamp_url,
+            imageWidth: 80,
+            imageHeight: 80,
+            imageBorder: { radius: 4 },
+            needMask: false
+          })
             .margin({ top: 4 })
         } else {
           // 文本评论

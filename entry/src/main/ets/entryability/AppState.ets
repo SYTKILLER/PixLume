@@ -39,7 +39,7 @@ export class _PixState {
   // 是否登录过
   @Trace isLoggedIn: boolean = false
 
-  public static appVersion: string = '1.7.1'
+  public static appVersion: string = '1.7.2'
 
   // 卡片 router 事件解析出的待跳转目标（Index 在 Navigation 就绪且已登录时消费）
   @Trace pendingDeepLink: PendingDeepLink | null = null
@@ -129,12 +129,6 @@ export class _PixState {
   @Computed
   get FloatTabBarListAvoid(): number {
     return this.FloatTabBarAvoid - this.bottomRectHeight
-  }
-
-  @Monitor('pageStack')
-  onPageStackChange() {
-    if (this.currentTab == 3 && this.pageStack.size() <= 1 ) {
-      }
   }
 
 }

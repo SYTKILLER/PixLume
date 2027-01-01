@@ -72,33 +72,21 @@ export class PixivData {
     kind: 'illusts' | 'novels',
     bypassFilter: boolean = false
   ): Promise<PixivListResult> {
-    if (bypassFilter) {
-      return this.fetchApi<PixivListResult>(url, params, nextUrl);
-    }
-    await tagCollectionService.ready();
-    await userBlacklistService.ready();
     const data = await this.fetchApi<PixivListResult>(url, params, nextUrl);
-    let items = this.filterListItems(data, kind);
-    let cursor = data.next_url || null;
-    let hops = 0;
-    while (items.length === 0 && cursor && hops < 2) {
-      const next = await this.fetchApi<PixivListResult>(url, undefined, cursor);
-      items = this.filterListItems(next, kind);
-      cursor = next.next_url || null;
-      hops++;
+    if (bypassFilter) {
+      return data || (kind === 'illusts' ? { illusts: [], next_url: null } : { novels: [], next_url: null });
     }
-    return kind === 'illusts'
-      ? { illusts: items as PixivIllust[], next_url: cursor }
-      : { novels: items as PixivNovel[], next_url: cursor };
+    return this.filterListResult(url, data, kind);
   }
 
   /**
    * 单页列表过滤：黑名单/AI 剔除 + 屏蔽词移除
    */
   private filterListItems(
-    data: PixivListResult,
+    data: PixivListResult | null | undefined,
     kind: 'illusts' | 'novels'
   ): PixivIllust[] | PixivNovel[] {
+    if (!data) return [];
     if (kind === 'illusts') {
       let items = data.illusts || [];
       items = userBlacklistService.filterIllusts(items);
@@ -168,18 +156,18 @@ export class PixivData {
    */
   private async filterListResult(
     url: string,
-    data: PixivListResult,
+    data: PixivListResult | null | undefined,
     kind: 'illusts' | 'novels'
   ): Promise<PixivListResult> {
     await tagCollectionService.ready();
     await userBlacklistService.ready();
     let items = this.filterListItems(data, kind);
-    let cursor = data.next_url || null;
+    let cursor = data?.next_url || null;
     let hops = 0;
     while (items.length === 0 && cursor && hops < 2) {
       const next = await this.fetchApi<PixivListResult>(url, undefined, cursor);
       items = this.filterListItems(next, kind);
-      cursor = next.next_url || null;
+      cursor = next?.next_url || null;
       hops++;
     }
     return kind === 'illusts'
@@ -240,10 +228,13 @@ export class PixivData {
    * 插画详情
    */
   async getIllustDetail(illust_id: number): Promise<PixivIllust> {
-    const data = await this.fetchApi<{ illust: PixivIllust }>(
+    const data = await this.fetchApi<{ illust?: PixivIllust }>(
       '/v1/illust/detail',
       { illust_id, filter: 'for_android' }
     );
+    if (!data?.illust) {
+      throw new Error(`Illust detail empty: ${illust_id}`);
+    }
     return data.illust;
   }
 
@@ -266,6 +257,9 @@ export class PixivData {
       '/v1/ugoira/metadata',
       { illust_id }
     );
+    if (!data?.ugoira_metadata) {
+      throw new Error(`Ugoira metadata empty: ${illust_id}`);
+    }
     return data.ugoira_metadata;
   }
 
@@ -277,6 +271,9 @@ export class PixivData {
       '/v2/illust/bookmark/detail',
       { illust_id }
     );
+    if (!data?.bookmark_detail) {
+      throw new Error(`Illust bookmark detail empty: ${illust_id}`);
+    }
     return data.bookmark_detail;
   }
 
@@ -291,11 +288,11 @@ export class PixivData {
    * 插画热门标签
    */
   async getIllustTrendTags(): Promise<PixivTrendingTag[]> {
-    const data = await this.fetchApi<PixivTrendingTag[]>(
+    const data = await this.fetchApi<{ trend_tags?: PixivTrendingTag[] }>(
       '/v1/trending-tags/illust',
       { filter: 'for_android' }
     );
-    return data['trend_tags'] || [];
+    return data?.trend_tags || [];
   }
 
   /**
@@ -678,31 +675,52 @@ export class PixivData {
    * 用户关注详情
    */
   async getUserFollowDetail(userId: number): Promise<FollowDetail> {
-    const data = await this.fetchApi<{ follow_detail: FollowDetail }>(
+    const data = await this.fetchApi<{ follow_detail?: FollowDetail }>(
       '/v1/user/follow/detail',
       { user_id: userId }
     );
+    if (!data?.follow_detail) {
+      throw new Error(`Follow detail empty: ${userId}`);
+    }
     return data.follow_detail;
   }
 
   /**
-   * 获取所有关注（自动翻页）
+   * 获取所有关注（自动翻页，走 fetchApi 登录校验，带最大页数上限与游标防环）
    */
   async getFollowings(
     userId: number,
-    restrict: 'public' | 'private' = 'public'
+    restrict: 'public' | 'private' = 'public',
+    maxPages: number = 50
   ): Promise<UserPreview[]> {
-    let nextUrl: string | null = '/v1/user/following';
     const allUsers: UserPreview[] = [];
-    while (nextUrl) {
-      const params =
-        nextUrl === '/v1/user/following'
-          ? { user_id: userId, restrict, filter: 'for_android' }
-          : undefined;
-      const response = await this.auth.axiosInstance.get(nextUrl, { params });
-      const userPreviews = response.data.user_previews || [];
-      allUsers.push(...userPreviews);
-      nextUrl = response.data.next_url || null;
+    const seenUserIds = new Set<number>();
+    const visitedUrls = new Set<string>();
+    let nextUrl: string | undefined = undefined;
+
+    for (let page = 0; page < maxPages; page++) {
+      if (nextUrl) {
+        if (visitedUrls.has(nextUrl)) {
+          logger.warn(`getFollowings detected duplicate cursor, aborting loop.`);
+          break;
+        }
+        visitedUrls.add(nextUrl);
+      }
+      const data = await this.fetchApi<SearchUserResult>(
+        '/v1/user/following',
+        { user_id: userId, restrict, filter: 'for_android' },
+        nextUrl
+      );
+      const userPreviews = data?.user_previews || [];
+      for (const preview of userPreviews) {
+        const uid = preview?.user?.id;
+        if (uid !== undefined && !seenUserIds.has(uid)) {
+          seenUserIds.add(uid);
+          allUsers.push(preview);
+        }
+      }
+      if (!data?.next_url) break;
+      nextUrl = data.next_url;
     }
     return allUsers;
   }

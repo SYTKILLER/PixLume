@@ -81,21 +81,26 @@ export default abstract class AbsTable<T> implements ITable {
 
   abstract getEntityId(item: T): ValueType;
 
-  /** 清空表 */
+  /** 清空表（异常向上抛出，调用方可感知失败） */
   async clearTable(): Promise<void> {
     const db = await this.futureDb;
     try {
       db.beginTransaction();
       await db.executeSql("delete from " + this.tableName);
-      await db.executeSql("update sqlite_sequence SET seq = 0 where name ='" + this.tableName + "'");
+      try {
+        await db.executeSql("update sqlite_sequence SET seq = 0 where name = ?", [this.tableName]);
+      } catch (_seqErr) {
+        // 非自增表可能没有 sqlite_sequence 记录，忽略该子步骤错误
+      }
       db.commit();
     } catch (e) {
-      logger.error(`clearTable failed: ${JSON.stringify(e)}`);
+      logger.error(`clearTable failed: ${e instanceof Error ? e.message : String(e)}`);
       try {
         db.rollBack();
       } catch (rollError) {
-        logger.error(`rollBack failed: ${JSON.stringify(rollError)}`);
+        logger.error(`rollBack failed: ${rollError instanceof Error ? rollError.message : String(rollError)}`);
       }
+      throw e;
     }
   }
 

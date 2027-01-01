@@ -59,8 +59,8 @@ export class PixivInteraction {
     logger.info(`Adding bookmark: ${illust_id}`);
     const params: Record<string, any> = { illust_id, restrict };
     if (tags.length > 0) {
-      // 使用 tags[] 作为 key
-      params['tags[]'] = tags.join(' ');
+      // Pixiv v2 收藏接口要求重复键 tags[]=tag1&tags[]=tag2
+      params['tags[]'] = tags;
     }
     await this.postForm('/v2/illust/bookmark/add', params);
   }
@@ -88,7 +88,7 @@ export class PixivInteraction {
     logger.info(`Adding novel bookmark: ${novel_id}`);
     const params: Record<string, any> = { novel_id, restrict };
     if (tags.length > 0) {
-      params['tags[]'] = tags.join(' ');
+      params['tags[]'] = tags;
     }
     await this.postForm('/v2/novel/bookmark/add', params);
   }

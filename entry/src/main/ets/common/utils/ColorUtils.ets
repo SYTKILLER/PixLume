@@ -21,9 +21,9 @@ class Color {
    */
   public getColorWithAlpha(color: ResourceColor, alpha: number): number {
     const baseColor = this.getNormalColor(color);
-    const clampedAlpha = Math.max(0, Math.min(255, alpha));
+    const clampedAlpha = Math.round(Math.max(0, Math.min(255, alpha)));
     const rgb = baseColor & 0x00FFFFFF;
-    return (clampedAlpha << 24) | rgb;
+    return ((clampedAlpha << 24) | rgb) >>> 0;
   }
 
   /**
@@ -34,9 +34,9 @@ class Color {
     if (colorStr.startsWith('#')) {
       const hex = colorStr.slice(1);
       if (hex.length === 8) { // #AARRGGBB
-        return parseInt(hex, 16);
+        return parseInt(hex, 16) >>> 0;
       } else if (hex.length === 6) { // #RRGGBB，默认不透明
-        return 0xFF000000 | parseInt(hex, 16);
+        return (0xFF000000 | parseInt(hex, 16)) >>> 0;
       }
     }
     return null;
@@ -59,8 +59,8 @@ class Color {
     // 截取后24位，去掉原本可能存在的透明度
     const rgb = baseColor & 0x00FFFFFF;
 
-    // 拼接成一个新的 32 位颜色数值（Number类型）
-    const argbNumber = (alpha255 << 24) | rgb;
+    // 拼接成无符号 32 位 ARGB 整数（避免 alpha >= 128 时有符号位溢出产出负数）
+    const argbNumber = ((alpha255 << 24) | rgb) >>> 0;
 
     // 转换为十六进制字符串，并补齐8位
     let hexString = argbNumber.toString(16).padStart(8, '0');
@@ -75,15 +75,15 @@ class Color {
    * @returns number
    */
   private getNormalColor(color: ResourceColor): number {
-    if (!this.context) {
-      console.error(`颜色工具没有初始化`);
-      throw new Error('颜色工具没有初始化');
-    }
-    if (typeof color === 'number') return color;
+    if (typeof color === 'number') return color >>> 0;
     if (typeof color === 'string') {
       const parsed = this.parseColorString(color);
       if (parsed !== null) return parsed;
       throw new Error(`无法解析的颜色字符串: ${color}`);
+    }
+    if (!this.context) {
+      console.error(`颜色工具没有初始化`);
+      throw new Error('颜色工具没有初始化');
     }
     // 处理资源对象
     try {

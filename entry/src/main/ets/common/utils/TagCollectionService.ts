@@ -17,6 +17,8 @@ export enum TagAddResult {
   OK = 0,
   /** 已存在于同类型列表 */
   DUPLICATE = 1,
+  /** 数据库或内部错误 */
+  ERROR = 2,
 }
 
 export interface TagAddOutcome {
@@ -50,6 +52,14 @@ export class TagCollectionService {
   private favoriteSet: Set<string> = new Set();
   private blockedSet: Set<string> = new Set();
   private listeners: TagChangeListener[] = [];
+  // 写操作串行队列锁，防止并发读写与 reload 交错错乱
+  private writeChain: Promise<void> = Promise.resolve();
+
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.writeChain.then(task, task);
+    this.writeChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   /**
    * 启动时初始化（EntryAbility 调用，传入上下文）
@@ -127,34 +137,36 @@ export class TagCollectionService {
       return { result: TagAddResult.DUPLICATE, movedFromOther: false };
     }
     await this.ready();
-    try {
-      const target = type === TAG_TYPE_FAVORITE ? this.favoriteSet : this.blockedSet;
-      const other = type === TAG_TYPE_FAVORITE ? this.blockedSet : this.favoriteSet;
-      if (target.has(normalizedName)) {
-        return { result: TagAddResult.DUPLICATE, movedFromOther: false };
-      }
-      let movedFromOther = false;
-      if (other.has(normalizedName) && this.table) {
-        await this.table.deleteByNameAndType(normalizedName, type === TAG_TYPE_FAVORITE ? TAG_TYPE_BLOCK : TAG_TYPE_FAVORITE);
-        movedFromOther = true;
-      }
-      // 已有翻译时保留旧翻译，避免空翻译覆盖
-      let finalTranslated = translatedName;
-      if (!finalTranslated) {
-        const existing = this.records.find(r => r.name === normalizedName);
-        if (existing && existing.translatedName) {
-          finalTranslated = existing.translatedName;
+    return this.enqueueWrite(async (): Promise<TagAddOutcome> => {
+      try {
+        const target = type === TAG_TYPE_FAVORITE ? this.favoriteSet : this.blockedSet;
+        const other = type === TAG_TYPE_FAVORITE ? this.blockedSet : this.favoriteSet;
+        if (target.has(normalizedName)) {
+          return { result: TagAddResult.DUPLICATE, movedFromOther: false };
         }
+        let movedFromOther = false;
+        if (other.has(normalizedName) && this.table) {
+          await this.table.deleteByNameAndType(normalizedName, type === TAG_TYPE_FAVORITE ? TAG_TYPE_BLOCK : TAG_TYPE_FAVORITE);
+          movedFromOther = true;
+        }
+        // 已有翻译时保留旧翻译，避免空翻译覆盖
+        let finalTranslated = translatedName;
+        if (!finalTranslated) {
+          const existing = this.records.find(r => r.name === normalizedName);
+          if (existing && existing.translatedName) {
+            finalTranslated = existing.translatedName;
+          }
+        }
+        if (this.table) {
+          await this.table.saveOrUpdate(new TagCollectionInfo(normalizedName, type, finalTranslated));
+        }
+        await this.reload();
+        return { result: TagAddResult.OK, movedFromOther };
+      } catch (e) {
+        logger.error(`add failed: ${e instanceof Error ? e.message : String(e)}`);
+        return { result: TagAddResult.ERROR, movedFromOther: false };
       }
-      if (this.table) {
-        await this.table.saveOrUpdate(new TagCollectionInfo(normalizedName, type, finalTranslated));
-      }
-      await this.reload();
-      return { result: TagAddResult.OK, movedFromOther };
-    } catch (e) {
-      logger.error(`add failed: ${JSON.stringify(e)}`);
-      return { result: TagAddResult.DUPLICATE, movedFromOther: false };
-    }
+    });
   }
 
   /**
@@ -163,14 +175,16 @@ export class TagCollectionService {
   async remove(name: string, type: number): Promise<void> {
     const normalizedName = TagCollectionService.normalize(name);
     await this.ready();
-    try {
-      if (this.table) {
-        await this.table.deleteByNameAndType(normalizedName, type);
+    await this.enqueueWrite(async () => {
+      try {
+        if (this.table) {
+          await this.table.deleteByNameAndType(normalizedName, type);
+        }
+        await this.reload();
+      } catch (e) {
+        logger.error(`remove failed: ${e instanceof Error ? e.message : String(e)}`);
       }
-      await this.reload();
-    } catch (e) {
-      logger.error(`remove failed: ${JSON.stringify(e)}`);
-    }
+    });
   }
 
   /**
@@ -181,19 +195,21 @@ export class TagCollectionService {
       return;
     }
     await this.ready();
-    try {
-      if (this.table) {
-        for (const raw of names) {
-          const n = TagCollectionService.normalize(raw);
-          if (this.blockedSet.has(n)) {
-            await this.table.deleteByNameAndType(n, TAG_TYPE_BLOCK);
+    await this.enqueueWrite(async () => {
+      try {
+        if (this.table) {
+          for (const raw of names) {
+            const n = TagCollectionService.normalize(raw);
+            if (this.blockedSet.has(n)) {
+              await this.table.deleteByNameAndType(n, TAG_TYPE_BLOCK);
+            }
           }
         }
+        await this.reload();
+      } catch (e) {
+        logger.error(`removeBlockedNames failed: ${e instanceof Error ? e.message : String(e)}`);
       }
-      await this.reload();
-    } catch (e) {
-      logger.error(`removeBlockedNames failed: ${JSON.stringify(e)}`);
-    }
+    });
   }
 
   /**
@@ -275,23 +291,26 @@ export class TagCollectionService {
     if (!translatedName) {
       return;
     }
-    const record = this.records.find(r => r.name === name);
-    if (!record || record.translatedName) {
-      return;
-    }
-    record.translatedName = translatedName;
-    try {
-      if (this.table) {
-        await this.table.saveOrUpdate(record);
+    await this.ready();
+    await this.enqueueWrite(async () => {
+      const record = this.records.find(r => r.name === name);
+      if (!record || record.translatedName) {
+        return;
       }
-      await this.reload();
-    } catch (e) {
-      logger.error(`updateTranslationIfEmpty failed: ${JSON.stringify(e)}`);
-    }
+      record.translatedName = translatedName;
+      try {
+        if (this.table) {
+          await this.table.saveOrUpdate(record);
+        }
+        await this.reload();
+      } catch (e) {
+        logger.error(`updateTranslationIfEmpty failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
   }
 
   getRecords(): TagCollectionInfo[] {
-    return this.records;
+    return [...this.records];
   }
 
   isFavorite(name: string): boolean {

@@ -1,11 +1,7 @@
 import { _PixState } from '../entryability/AppState';
 import { PixivIllust, PixivImage } from '../services/PixivTypes';
 import { createLogger } from '../common/utils/Logger';
-import { LongTakeAnimationProperties } from '../common/utils/customtransition/LongTakeAnimationProperties';
-import { CustomTransition } from '../common/utils/customtransition/CustomNavigationUtils';
-import { homeViewModel } from './HomeViewModel';
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
-import { CardUtil } from '../common/utils/CardUtil';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { downloaderVM } from './DownloadsViewModel';
 import { common } from '@kit.AbilityKit';
@@ -45,8 +41,6 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
 
   // 当前浏览的大图索引（瀑布流列表索引）
   @Trace currentIndex: number = 0;
-  @Trace sharedId: string = ''
-  @Trace longTakeAnimationProperties: LongTakeAnimationProperties = new LongTakeAnimationProperties();
 
   // 图片 URL 数组
   get imageList(): PixivImage[] {
@@ -200,28 +194,6 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
     return this.imageList.map(img => ImageUtils.getImageUrlByQuality(img, appSettings.image_detail_quality));
   }
 
-  // 处理动画初始化逻辑
-  handleTransitionReady(ctx: NavDestinationContext, params: DetailPageParams) {
-    const fromId = params.fromId as string;
-    const pageId = ctx.navDestinationId;
-    if (!pageId || !fromId) {
-      // 如果没有 fromId，说明不是通过卡片点击进入的，直接设置最终状态
-      this.longTakeAnimationProperties.setFinalStatus();
-      return;
-    }
-    this.sharedId = CardUtil.getPostPageImageId(fromId) || fromId;
-    // 初始化动画参数
-    // 第二个参数：动画结束时的回调 -> 恢复首页卡片显示
-    this.longTakeAnimationProperties.init(fromId, () => {
-      homeViewModel.restoreIllustVisibility();
-    });
-    // 注册自定义转场
-    CustomTransition.getInstance().registerNavParam(pageId, 2000, (proxy: NavigationTransitionProxy) => {
-      // 执行动画
-      this.longTakeAnimationProperties.doAnimation(proxy);
-    });
-  }
-
   onReady(ctx: NavDestinationContext) {
     // 接收信息
     try {
@@ -238,10 +210,6 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
         this.isFollow = this.detailData.user.is_followed;
         this.isBookmarked = this.detailData.is_bookmarked
       }
-      // 处理动画
-      // 如果有 fromId，说明是从卡片点击进来的，做转场动画
-      // 否则（纯ID跳转），直接设置最终状态（无动画直接显示）
-      this.handleTransitionReady(ctx, params);
       // 加载数据（isDetailLoading 由 loadIllustDetail 内部管理）
       this.loadIllustDetail(id);
       // 加载推荐
@@ -390,14 +358,18 @@ export class IllustDetailViewModel implements IIllustSwiperProvider {
     const totalPages = this.imageList.length;
     if (totalPages === 0) return;
 
+    let addedCount = 0;
     for (let i = 0; i < totalPages; i++) {
       const originalUrl = this.getOriginalUrl(this.detailData, i);
       if (originalUrl) {
-        // 循环调用全局下载器，将每一页都加入队列
-        downloaderVM.addTask(context, this.detailData, originalUrl);
+        // 顺序 await 入队，避免并发弹窗与同毫秒任务 ID 冲突
+        await downloaderVM.addTask(context, this.detailData, originalUrl);
+        addedCount++;
       }
     }
-    toastUtil.showToast({ message: `已加入下载队列 (共${totalPages}张)` });
+    if (addedCount > 0) {
+      toastUtil.showToast({ message: `已加入下载队列 (共${addedCount}张)` });
+    }
   }
 
   /**

@@ -22,8 +22,10 @@ export class PixivAuth {
   // 当前激活的账号 ID
   private activeUserId: string | null = null;
 
-  // 用于存储正在进行的刷新 Promise，防止并发刷新
-  private refreshingPromise: Promise<AccountContext> | null = null;
+  // 按 userId 隔离的刷新单飞锁，防止并发刷新及多账号串台
+  private refreshingPromises: Map<string, Promise<AccountContext>> = new Map();
+  // 刷新成功后通知上层持久化回加密 KVStore
+  private onAccountsChanged?: () => Promise<void> | void;
 
   /**
    * 客户端凭据列表
@@ -82,48 +84,33 @@ export class PixivAuth {
         if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
           originalRequest._retry = true; // 标记该请求已重试过，避免无限循环
 
-          // 提取发起该请求的原始账号 ID
-          const requestUserId = originalRequest.headers?.['X-Request-UserId'] as string;
+          // 提取发起该请求的原始账号 ID（大小写兼容读取 AxiosHeaders / 普通对象）
+          const requestUserId = this.readHeader(originalRequest.headers, 'X-Request-UserId') || this.activeUserId;
           const currentActiveUserId = this.activeUserId;
 
           // 边界防御：如果发起请求的账号已经不是当前激活账号，说明用户已经切号了，直接放弃重试
-          if (requestUserId && requestUserId !== currentActiveUserId) {
+          if (!requestUserId || requestUserId !== currentActiveUserId) {
             logger.warn(`Request account ${requestUserId} switched to ${currentActiveUserId}, abort retry.`);
             return Promise.reject(error);
           }
 
-          // --- 场景 A: 已经有一个刷新请求正在进行 ---
-          if (this.refreshingPromise) {
-            logger.info('Token refreshing in progress, waiting...');
-            try {
-              // 等待正在进行的刷新完成
-              await this.refreshingPromise;
-              // 刷新完成后，重试原请求 (拦截器会自动注入新 Token)
-              return this.axiosInstance.request(originalRequest);
-            } catch (e) {
-              // 如果等待的那个刷新失败了，直接抛出错误
-              return Promise.reject(e);
-            }
+          const targetAccount = this.accounts.get(requestUserId);
+          if (!targetAccount?.refreshToken) {
+            return Promise.reject(new Error('No active account to refresh'));
           }
 
-          // --- 场景 B: 还没有刷新请求，由当前请求发起刷新 ---
           try {
-            logger.info('Access token expired, trying to refresh...');
-            const activeAccount = this.getActiveAccount();
-            if (!activeAccount) throw new Error("No active account to refresh");
+            logger.info(`Access token expired for ${requestUserId}, refreshing via single-flight lock...`);
+            await this.refreshAccountToken(requestUserId, targetAccount.refreshToken, false);
 
-            // 创建刷新 Promise 并保存，让其他并发请求能看到
-            this.refreshingPromise = this.loginWithRefreshToken(activeAccount.refreshToken);
-            // 执行刷新
-            await this.refreshingPromise;
-            // 刷新成功，清空 Promise 锁
-            this.refreshingPromise = null;
+            // 等待刷新完成后二次校验：若期间用户切号，放弃重试避免串台
+            if (this.activeUserId !== requestUserId) {
+              logger.warn(`Account switched during refresh (${requestUserId} -> ${this.activeUserId}), abort retry.`);
+              return Promise.reject(error);
+            }
             logger.info('Token refreshed, retrying original request.');
-            // 重试原请求
             return this.axiosInstance.request(originalRequest);
           } catch (refreshError) {
-            // 刷新失败（如 RefreshToken 也过期了）
-            this.refreshingPromise = null; // 清空锁
             logger.error('Refresh token failed, user needs to re-login.');
             return Promise.reject(refreshError);
           }
@@ -146,15 +133,51 @@ export class PixivAuth {
     logger.info('Custom adapter installed.');
   }
 
+  /** 注册账号凭据变更持久化回调（401 刷新成功后写回加密 KVStore） */
+  setOnAccountsChanged(callback: () => Promise<void> | void) {
+    this.onAccountsChanged = callback;
+  }
+
+  private readHeader(headers: any, name: string): string | undefined {
+    if (!headers) return undefined;
+    if (typeof headers.get === 'function') {
+      const val = headers.get(name) ?? headers.get(name.toLowerCase());
+      if (val !== undefined && val !== null) return String(val);
+    }
+    if (headers[name] !== undefined && headers[name] !== null) {
+      return String(headers[name]);
+    }
+    const lower = name.toLowerCase();
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === lower && headers[key] !== undefined && headers[key] !== null) {
+        return String(headers[key]);
+      }
+    }
+    return undefined;
+  }
+
   /**
    * 初始化账号数据 (App启动时调用)
    * @param accounts 从持久化DB读取的账号列表
    * @param activeId 上次使用的激活账号ID
    */
   initAccounts(accounts: AccountContext[], activeId?: string) {
+    this.accounts.clear();
     accounts.forEach(acc => this.accounts.set(acc.userId, acc));
-    this.activeUserId = activeId || this.accounts.keys().next().value || null;
+    if (activeId && this.accounts.has(activeId)) {
+      this.activeUserId = activeId;
+    } else {
+      this.activeUserId = this.accounts.keys().next().value || null;
+    }
     logger.info(`Accounts initialized. Count: ${this.accounts.size}, Active: ${this.activeUserId}`);
+  }
+
+  /** 清空内存中的所有账号会话（退出登录用） */
+  clearAllAccounts() {
+    this.accounts.clear();
+    this.activeUserId = null;
+    this.refreshingPromises.clear();
+    logger.info('All accounts cleared from memory.');
   }
 
   /** 切换当前激活账号 */
@@ -278,59 +301,6 @@ export class PixivAuth {
 
   // 登录模块
   /**
-   * 使用用户名和密码进行登录 (已废弃)
-   * 会遍历 CREDENTIALS 列表，尝试不同的 Client ID 进行登录
-   */
-  async loginWithPassword(username: string, password: string): Promise<AccountContext> {
-    logger.info('Login with password.');
-    const now = new Date();
-    const localTime = Date2UTCTimeString(now);
-
-    for (let i = 0; i < this.CREDENTIALS.length; i++) {
-      const creds = this.CREDENTIALS[i];
-      const hashString = `${localTime}${creds.hash_secret}`;
-      const clientHash = await md5String(hashString);
-      logger.info(`Trying credentials set ${i + 1}`);
-
-      try {
-        const response = await this.retryRequest(() => axios.post(
-          'https://oauth.secure.pixiv.net/auth/token',
-          UrlUtils.encodeQuery({
-            client_id: creds.client_id,
-            client_secret: creds.client_secret,
-            get_secure_url: '1',
-            grant_type: 'password',
-            username: username,
-            password: password,
-          }),
-          {
-            headers: {
-              'User-Agent': 'PixivAndroidApp/5.0.234 (Android 11; Pixel 5)',
-              'Accept': 'application/json',
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'X-Client-Time': localTime,
-              'X-Client-Hash': clientHash,
-              'App-OS': 'android',
-              'App-OS-Version': '11.0',
-              'App-Version': '5.0.234',
-            },
-          }
-        ), 'Password Login');
-
-        const body: { response: PixivAuthResponse } = response.data;
-        const auth = body.response;
-        logger.info('Password login successful!');
-        return this.updateAccountContext(auth.access_token, auth.refresh_token, auth.user);
-
-      } catch (error: any) {
-        if (i < this.CREDENTIALS.length - 1) continue;
-        throw error;
-      }
-    }
-    throw new Error('所有客户端凭据都无法登录');
-  }
-
-  /**
    * 使用 Web OAuth 授权码进行登录
    */
   async loginWithAuthCode(code: string, codeVerifier: string): Promise<AccountContext> {
@@ -375,8 +345,9 @@ export class PixivAuth {
 
   /**
    * 使用 Refresh Token 进行登录（刷新会话）- 带重试机制
+   * @param activate 是否将刷新后的账号设为当前激活账号（显式登录为 true，后台/401 静默刷新为 false）
    */
-  async loginWithRefreshToken(refreshToken: string): Promise<AccountContext> {
+  async loginWithRefreshToken(refreshToken: string, activate: boolean = true): Promise<AccountContext> {
     logger.info('Login with refresh token.');
     if (!refreshToken) throw new Error('请提供 refresh token');
 
@@ -411,28 +382,66 @@ export class PixivAuth {
     const body: { response: PixivAuthResponse } = response.data;
     const auth = body.response;
     logger.info('Refresh token login successful!');
-    return this.updateAccountContext(auth.access_token, auth.refresh_token, auth.user);
+    return this.updateAccountContext(auth.access_token, auth.refresh_token, auth.user, undefined, activate);
   }
 
   /**
-   * 内部方法：更新/添加账号上下文，并设为激活状态
+   * 按 userId 隔离的单飞刷新入口（401 拦截器与后台静默刷新共用，不修改 activeUserId，刷新后触发持久化）
    */
-  private updateAccountContext(access: string, refresh: string, user: PixivUser, password?: string): AccountContext {
+  async refreshAccountToken(userId: string, refreshToken: string, activate: boolean = false): Promise<AccountContext> {
+    const existing = this.refreshingPromises.get(userId);
+    if (existing) {
+      logger.info(`Token refresh already in progress for ${userId}, joining single-flight promise.`);
+      return existing;
+    }
+    const promise = this.loginWithRefreshToken(refreshToken, activate)
+      .then(async (ctx) => {
+        if (this.onAccountsChanged) {
+          try {
+            await this.onAccountsChanged();
+          } catch (persistErr) {
+            logger.warn('Failed to persist refreshed token.', persistErr);
+          }
+        }
+        return ctx;
+      })
+      .finally(() => {
+        this.refreshingPromises.delete(userId);
+      });
+    this.refreshingPromises.set(userId, promise);
+    return promise;
+  }
+
+  /**
+   * 内部方法：更新/添加账号上下文
+   * @param activate true 时设为当前激活账号；false 时仅刷新内存中的 Token 而不抢占活跃账号
+   */
+  private updateAccountContext(
+    access: string,
+    refresh: string,
+    user: PixivUser,
+    password?: string,
+    activate: boolean = true
+  ): AccountContext {
     const userId = user.id.toString();
+    const prev = this.accounts.get(userId);
+    const mergedUser = prev
+      ? { ...user, mail_address: user.mail_address || prev.user.mail_address }
+      : user;
     const context: AccountContext = {
       userId,
       accessToken: access,
       refreshToken: refresh,
-      user,
-      passWord: password || '', // 如果是密码登录，传入密码；如果是Token登录，则为空
-      isMailAuthorized: user.mail_address?.length > 0 ? 1 : 0
+      user: mergedUser,
+      passWord: password ?? prev?.passWord ?? '',
+      isMailAuthorized: mergedUser.mail_address?.length > 0 ? 1 : 0
     };
-    // 存入或更新映射表
     this.accounts.set(userId, context);
-    // 设为当前激活账号
-    this.activeUserId = userId;
+    if (activate || !this.activeUserId) {
+      this.activeUserId = userId;
+    }
 
-    logger.info(`Account context updated. Active: ${userId}`);
+    logger.info(`Account context updated. userId=${userId}, active=${this.activeUserId}`);
     return context;
   }
 

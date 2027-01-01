@@ -3,10 +3,9 @@ import { PixivIllust, PixivUser, SpotlightArticle, SpotlightResponse, PixivListR
 import { createLogger } from '../common/utils/Logger';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { toastUtil } from '../common/utils/ToastUtils';
-import { MockData } from '../services/MockData';
 import { pixiv } from '../services/PixivService';
 import { IIllustSwiperProvider, NovelDetailParams } from '../common/entity/DetailEntity';
-import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
+import { FlowScrollSlot } from '../common/utils/FlowScrollUtil';
 import { appSettings } from '../common/entity/SettingsModel';
 
 const logger = createLogger('HomeViewModel')
@@ -31,15 +30,11 @@ class HomeViewModel implements IIllustSwiperProvider {
   @Trace isInitialLoading: boolean = true;
 
   listScroller: Scroller = new Scroller();
-  /** 内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
-  flowScroller: Scroller = new Scroller();
-  // 内层瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
-  flowVisStart: number = 0;
-  flowVisEnd: number = -1;
+  /** 内层瀑布流定位槽位：详情页幕后静默预就位 */
+  flowSlot: FlowScrollSlot = new FlowScrollSlot();
 
-  recordFlowVisibleRange(start: number, end: number) {
-    this.flowVisStart = start;
-    this.flowVisEnd = end;
+  get flowScroller(): Scroller {
+    return this.flowSlot.scroller;
   }
 
   get nestedScrollOptions(): NestedScrollOptions {
@@ -64,14 +59,13 @@ class HomeViewModel implements IIllustSwiperProvider {
 
   restoreIllustVisibility() { this.hiddenIllustId = -1; }
 
-  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
-  onLastViewed(id: number) {
-    // 防御：详情 Swiper 联动仅存在于插画模式（实际不可达），小说模式不动作
-    if (appSettings.novel_mode) return;
+  /** 详情页浏览/退场前幕后静默同步瀑布流位置 */
+  onSyncPosition(id: number): boolean {
+    if (appSettings.novel_mode) return false;
     const idx = this.recommendedIllusts.findIndex(i => i.id === id);
-    logger.info(`Home onLastViewed id=${id} idx=${idx} vis=[${this.flowVisStart},${this.flowVisEnd}]`);
-    if (idx < 0) return;
-    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd, () => {
+    logger.info(`Home onSyncPosition id=${id} idx=${idx} vis=[${this.flowSlot.visStart},${this.flowSlot.visEnd}]`);
+    if (idx < 0) return false;
+    return this.flowSlot.alignToIndex(idx, () => {
       this.listScroller.scrollToIndex(2, false); // 外层 List：0 亮点 / 1 推荐作者 / 2 瀑布流
     });
   }

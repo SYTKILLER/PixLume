@@ -386,9 +386,13 @@ struct KeywordListPage {
     // 每次添加重置取消标记；序号防上一次被取消的请求串扰本次
     this.addCancelled = false;
     const attempt = ++this.addSeq;
+    let timeoutId: number = -1;
     try {
       const timeout = new Promise<string>((resolve: (value: string) => void) => {
-        setTimeout(() => resolve(''), 5000);
+        timeoutId = setTimeout(() => {
+          timeoutId = -1;
+          resolve('');
+        }, 5000);
       });
       const translated = await Promise.race([tagCollectionVM.tryFetchTranslation(name), timeout]);
       if (this.addCancelled || this.addSeq !== attempt) {
@@ -402,6 +406,10 @@ struct KeywordListPage {
       this.inputText = '';
       this.dialogController?.close();
     } finally {
+      if (timeoutId !== -1) {
+        clearTimeout(timeoutId);
+        timeoutId = -1;
+      }
       this.isAdding = false;
     }
   }

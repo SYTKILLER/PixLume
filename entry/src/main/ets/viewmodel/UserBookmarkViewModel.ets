@@ -4,7 +4,7 @@ import { createLogger } from '../common/utils/Logger';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { pixiv } from '../services/PixivService';
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
-import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
+import { FlowScrollSlot } from '../common/utils/FlowScrollUtil';
 
 const logger = createLogger('UserBookmarkViewModel')
 
@@ -21,6 +21,7 @@ export class UserBookmarkViewModel implements IIllustSwiperProvider {
   private nextUrl: string = '';
   private loaded: boolean = false;
   private userId: number = 0;
+  private loadEpoch: number = 0;
 
   get illustIds(): number[] {
     return this.bookmarks.map(i => i.id);
@@ -30,40 +31,38 @@ export class UserBookmarkViewModel implements IIllustSwiperProvider {
     return !!this.nextUrl;
   }
 
-  /** 内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
-  flowScroller: Scroller = new Scroller();
-  // 瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
-  flowVisStart: number = 0;
-  flowVisEnd: number = -1;
+  /** 内层瀑布流定位槽位：详情页幕后静默预就位 */
+  flowSlot: FlowScrollSlot = new FlowScrollSlot();
 
-  recordFlowVisibleRange(start: number, end: number) {
-    this.flowVisStart = start;
-    this.flowVisEnd = end;
-  }
-
-  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
-  onLastViewed(id: number) {
+  /** 详情页浏览/退场前幕后静默同步位置 */
+  onSyncPosition(id: number): boolean {
     const idx = this.bookmarks.findIndex(i => i.id === id);
-    if (idx < 0) return;
-    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd);
+    if (idx < 0) return false;
+    return this.flowSlot.alignToIndex(idx);
   }
 
   async loadMore(): Promise<void> {
+    if (!this.nextUrl) return;
     await this.load(this.nextUrl);
   }
 
   async onReady(userId: number) {
+    this.loadEpoch++;
     this.userId = userId;
     this.bookmarks = [];
     this.nextUrl = '';
     this.loaded = false;
+    this.isLoading = false;
+    this.isLoadingMore = false;
     await this.load();
     logger.debug(`[onReady] UserId: ${userId}, Loaded: ${this.bookmarks.length}`);
   }
 
   async load(url?: string) {
     const isLoadMore = !!url;
+    if (this.isLoading || this.isLoadingMore) return;
     if (!isLoadMore && this.loaded) return;
+    const epoch = this.loadEpoch;
     if (isLoadMore) {
       this.isLoadingMore = true;
     } else {
@@ -73,17 +72,25 @@ export class UserBookmarkViewModel implements IIllustSwiperProvider {
     try {
       // tag 和 maxBookmarkId 不需要，传 undefined；他人收藏仅能访问公开部分
       const data = await pixiv.getUserBookmarks(this.userId, 'public', undefined, undefined, url);
+      if (epoch !== this.loadEpoch) return;
       const newItems = data.illusts || [];
-      this.bookmarks = isLoadMore ? [...this.bookmarks, ...newItems] : newItems;
+      if (isLoadMore) {
+        const existingIds = new Set(this.bookmarks.map(i => i.id));
+        this.bookmarks = [...this.bookmarks, ...newItems.filter(i => !existingIds.has(i.id))];
+      } else {
+        this.bookmarks = newItems;
+      }
       this.nextUrl = data.next_url || '';
       this.loaded = true;
       logger.debug(`[load] ${isLoadMore ? 'LoadMore' : 'Init'}. NewItems: ${newItems.length}, Total: ${this.bookmarks.length}, HasNext: ${!!this.nextUrl}`);
     } catch (e) {
-      logger.error(`[load] Failed: ${JSON.stringify(e)}`);
+      logger.error(`[load] Failed: ${e instanceof Error ? e.message : String(e)}`);
       toastUtil.showToast({ message: "无法加载收藏（可能未公开）" });
     } finally {
-      this.isLoading = false;
-      this.isLoadingMore = false;
+      if (epoch === this.loadEpoch) {
+        this.isLoading = false;
+        this.isLoadingMore = false;
+      }
     }
   }
 

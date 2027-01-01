@@ -46,19 +46,26 @@ struct TokenLoginPageComponent {
     this.isLogging = true;
     PixState.isLoading = true;
     try {
+      const addingMode = PixState.isAddingAccount;
       await pixiv.loginWithRefreshToken(token);
       PixState.isLoggedIn = true;
       await accountState.persistLoginState();
       EventHub.sendEvent(EventKey.FetchData);
       toastUtil.showToast({
-        message: PixState.isAddingAccount
+        message: addingMode
           ? $r('app.string.account_added_successfully')
           : $r('app.string.login_successfully')
       });
-      this.pageStack.pop(2);
+      if (addingMode) {
+        const idx = this.pageStack.popToName('user_accounts', true);
+        if (idx < 0) {
+          this.pageStack.pop(true);
+          this.pageStack.pop(true);
+        }
+      }
       PixState.isAddingAccount = false;
     } catch (e) {
-      logger.error('Login failed: ' + JSON.stringify(e));
+      logger.error('Login failed: ' + (e instanceof Error ? e.message : String(e)));
       toastUtil.showToast({ message: 'Token 无效或已过期' });
     } finally {
       this.isLogging = false;

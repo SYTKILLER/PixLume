@@ -9,17 +9,26 @@ export class UrlUtils {
    * @param obj 键值对对象
    * @returns 编码后的字符串 (如: key1=value1&key2=value2)
    */
-  static encodeQuery(obj: Record<string, Object | string | number | boolean | undefined | null>): string {
+  static encodeQuery(obj: Record<string, Object | string | number | boolean | Array<string | number> | undefined | null>): string {
     const keys: string[] = Object.keys(obj);
     const parts: string[] = [];
 
     for (let i = 0; i < keys.length; i++) {
       const key: string = keys[i];
-      const value: Object | string | number | boolean | undefined | null = obj[key];
+      const value = obj[key];
 
-      // 过滤掉 undefined 和 null
+      // 过滤掉 undefined 和 null；数组展开为标准重复键（如 tags[]=a&tags[]=b）
       if (value !== undefined && value !== null) {
-        parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+        if (Array.isArray(value)) {
+          for (let j = 0; j < value.length; j++) {
+            const item = value[j];
+            if (item !== undefined && item !== null) {
+              parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(item))}`);
+            }
+          }
+        } else {
+          parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+        }
       }
     }
 

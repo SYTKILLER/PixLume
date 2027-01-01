@@ -20,6 +20,14 @@ export struct AccountInfo {
   @Local mailAddress: string = PixState.currentUser?.mail_address || '';
   @Local isRefreshing: boolean = false;
 
+  aboutToAppear(): void {
+    const activeAccount = pixiv?.getActiveAccount();
+    const isMailAuthorized = activeAccount?.isMailAuthorized === 1;
+    if (!isMailAuthorized && activeAccount?.passWord) {
+      this.currentPassword = activeAccount.passWord;
+    }
+  }
+
   build() {
     NaviContainer({
       title: $r('app.string.account_info'),

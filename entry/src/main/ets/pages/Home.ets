@@ -33,14 +33,26 @@ export struct Home {
   }
 
   aboutToAppear(): void {
-    // 骨架屏闪烁动画
-    this.intervalId = setInterval(() => {
-      this.skeletonOpacity = this.skeletonOpacity === 1 ? 0.4 : 1;
-    }, 800);
+    // 骨架屏闪烁动画（仅在初始加载阶段运行，加载完成后立即停表避免常驻空转）
+    if (homeViewModel.isInitialLoading) {
+      this.intervalId = setInterval(() => {
+        if (!homeViewModel.isInitialLoading) {
+          if (this.intervalId !== -1) {
+            clearInterval(this.intervalId);
+            this.intervalId = -1;
+          }
+          return;
+        }
+        this.skeletonOpacity = this.skeletonOpacity === 1 ? 0.4 : 1;
+      }, 800);
+    }
   }
 
   aboutToDisappear(): void {
-    if (this.intervalId !== -1) clearInterval(this.intervalId);
+    if (this.intervalId !== -1) {
+      clearInterval(this.intervalId);
+      this.intervalId = -1;
+    }
   }
 
   @Builder
@@ -103,12 +115,9 @@ export struct Home {
                 // 保留宽屏（侧边页签，ListAvoid=0）下原有 52 的底部余量
                 contentEndOffset: Math.max(52, PixState.FloatTabBarListAvoid),
                 illustList: homeViewModel.recommendedIllusts,
-                scroller: homeViewModel.flowScroller,
+                scrollSlot: homeViewModel.flowSlot,
                 nestedScroll: homeViewModel.nestedScrollOptions,
                 onCardClick: (illust) => { this.onCardClick(illust) },
-                onVisibleRange: (start: number, end: number) => {
-                  homeViewModel.recordFlowVisibleRange(start, end)
-                },
                 onReachEnd: () => {
                   if (!PixState.isTest) {
                     homeViewModel.loadMoreRecommended();
@@ -210,16 +219,29 @@ export struct Home {
       .margin(({ left: PixState.PageMarginValue, right: PixState.PageMarginValue, bottom: 8 }))
   }
 
+  /** 兜底普通跳转（截图不可用或异常时确保仍可打开详情页） */
+  private pushDetailFallback(illust: PixivIllust): void {
+    const index = homeViewModel.recommendedIllusts.findIndex(i => i.id === illust.id);
+    const params: DetailPageParams = {
+      id: illust.id,
+      illust: illust,
+      swiperProvider: homeViewModel,
+      swiperIndex: index >= 0 ? index : 0
+    };
+    PixState.pageStack.pushPathByName('illust_detail', params, true);
+  }
+
   // 点击处理逻辑
   private async onCardClick(illust: PixivIllust) {
     const sourceCardId = CardUtil.getFlowItemIdByIndex(illust.id)
     try {
       this.getUIContext().getComponentSnapshot().get(sourceCardId, (err: BusinessError, pixelMap: image.PixelMap) => {
-        if (err) {
-          logger.error('截图失败，使用普通跳转', JSON.stringify(err));
+        if (err || !pixelMap) {
+          logger.warn('截图失败，使用普通跳转', err ? `${err.code}: ${err.message}` : 'empty pixelMap');
+          this.pushDetailFallback(illust);
           return;
         }
-        SnapShotUtils.pixelMap = pixelMap;
+        SnapShotUtils.setPixelMap(pixelMap);
         homeViewModel.hideCard(illust.id);
         // 查找当前插画在列表中的索引
         const index = homeViewModel.recommendedIllusts.findIndex(i => i.id === illust.id);
@@ -233,7 +255,8 @@ export struct Home {
         PixState.pageStack.pushPathByName('illust_detail', params, true);
       });
     } catch (e) {
-      logger.error('点击处理异常', JSON.stringify(e));
+      logger.error('点击处理异常，使用普通跳转', e instanceof Error ? e.message : String(e));
+      this.pushDetailFallback(illust);
     }
   }
 

@@ -10,13 +10,20 @@ import { CommentPanel } from './CommentPanel';
 import { ColorUtils } from '../common/utils/ColorUtils';
 import { createLogger } from '../common/utils/Logger';
 import {
+  NovelEmojiSpan,
   NovelParagraph,
   ReadingFlipMode,
   ReadingTheme,
   decodeDomPos,
   encodeDomPos,
-  getThemeConfig
+  getThemeConfig,
+  hasNovelEmojiPlaceholder
 } from '../common/entity/NovelModel';
+import { EmojiBitmapStore, NovelEmojiText } from '../reader/NovelEmojiText';
+import { pixivEmojiUrl } from '../common/utils/PixivEmoji';
+import { directDownloader } from '../common/utils/network/DirectDownloader';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { NovelSeriesParams } from './NovelSeriesPage';
 import { NovelDetailParams } from '../common/entity/DetailEntity';
 import { UserDetailParams } from '../common/entity/UserDetailEntity';
@@ -60,6 +67,7 @@ struct NovelDetail {
   @Local chapterLayout: FqChapterLayout | null = null;
   @Local pageMetrics: FqReaderLayoutMetrics = new FqReaderLayoutMetrics();
   @Local currentPageIndex: number = 0;
+  @Local emojiStore: EmojiBitmapStore = new EmojiBitmapStore();
 
   private pageStack: NavPathStack = new NavPathStack();
   private novelId: number = 0;
@@ -69,9 +77,91 @@ struct NovelDetail {
   private readerWidthVp: number = 0;
   private readerHeightVp: number = 0;
   private pageVisible: boolean = true;
+  private isDisposed: boolean = false;
+  private loadingEmojis: Set<string> = new Set();
+  private scrollSaveTimer: number = -1;
+  private relayoutDebounceTimer: number = -1;
 
   aboutToDisappear(): void {
+    this.isDisposed = true;
     FqVolumeKeyPaging.disable();
+    if (this.scrollSaveTimer !== -1) {
+      clearTimeout(this.scrollSaveTimer);
+      this.scrollSaveTimer = -1;
+    }
+    if (this.relayoutDebounceTimer !== -1) {
+      clearTimeout(this.relayoutDebounceTimer);
+      this.relayoutDebounceTimer = -1;
+    }
+    this.emojiStore.bitmaps.forEach((pm: image.PixelMap) => {
+      pm.release().catch(() => { /* ignore */ });
+    });
+    this.emojiStore.bitmaps.clear();
+  }
+
+  private resolveParagraphEmojiNames(paraIndex: number): string[] {
+    const para = this.vm?.paragraphs[paraIndex];
+    if (!para || !para.emojiSpans || para.emojiSpans.length === 0) return [];
+    const names: string[] = para.emojiSpans.map((e: NovelEmojiSpan): string => e.name);
+    this.prefetchEmojis(names);
+    return names;
+  }
+
+  /** 按需异步下载并解码 [pixivemoji:name] 表情位图写入 EmojiBitmapStore */
+  private prefetchEmojis(names: string[]): void {
+    const ctx = _PixState.Context;
+    if (!ctx) return;
+    const dir = `${ctx.cacheDir}/pixiv_emoji`;
+    try {
+      if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    } catch (_e) { /* ignore */ }
+
+    for (const name of names) {
+      if (!name || this.emojiStore.has(name) || this.loadingEmojis.has(name)) continue;
+      const url = pixivEmojiUrl(name);
+      if (!url) continue;
+      this.loadingEmojis.add(name);
+      const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const localPath = `${dir}/${safeName}.png`;
+      (async () => {
+        try {
+          let exists = false;
+          try { exists = fs.accessSync(localPath); } catch (_e) { exists = false; }
+          if (!exists) {
+            const ok = await directDownloader.download(url, localPath);
+            if (!ok) return;
+          }
+          if (this.isDisposed) return;
+          const imgSource = image.createImageSource(localPath);
+          try {
+            const pm = await imgSource.createPixelMap();
+            if (this.isDisposed) {
+              await pm.release();
+              return;
+            }
+            this.emojiStore.put(name, pm);
+          } finally {
+            await imgSource.release();
+          }
+        } catch (_e) {
+          // 单个表情拉取失败静默降级
+        } finally {
+          this.loadingEmojis.delete(name);
+        }
+      })();
+    }
+  }
+
+  private scheduleRelayout(): void {
+    if (this.relayoutDebounceTimer !== -1) {
+      clearTimeout(this.relayoutDebounceTimer);
+    }
+    this.relayoutDebounceTimer = setTimeout(() => {
+      this.relayoutDebounceTimer = -1;
+      if (!this.isDisposed && this.vm && this.vm.flipMode !== 'scroll') {
+        this.relayoutPages(true);
+      }
+    }, 150);
   }
 
   private syncVolumeKey(): void {
@@ -870,6 +960,8 @@ struct NovelDetail {
       fontColor: getThemeConfig(UISettings.reading_color_mode).text,
       pageBgColor: getThemeConfig(UISettings.reading_color_mode).bg,
       imageResolver: (paraIndex: number) => this.resolveParagraphImage(paraIndex),
+      emojiStore: this.emojiStore,
+      emojiNamesResolver: (paraIndex: number) => this.resolveParagraphEmojiNames(paraIndex),
       jumpResolver: (paraIndex: number) => this.resolveParagraphJump(paraIndex),
       linkColor: getThemeConfig(UISettings.reading_color_mode).accent,
       onJumpTap: (targetPara: number) => {
@@ -939,6 +1031,16 @@ struct NovelDetail {
                     this.scrollListScroller.scrollToIndex(para.jumpTargetPara + 1, true);
                   }
                 })
+            } else if (hasNovelEmojiPlaceholder(para.text)) {
+              NovelEmojiText({
+                text: para.text,
+                fontSizeFp: this.vm!.fontSize,
+                lineHeightFp: this.vm!.fontSize * this.vm!.lineHeight,
+                fontColor: getThemeConfig(UISettings.reading_color_mode).text,
+                textIndentFp: this.vm!.fontSize * 2,
+                emojiNames: this.resolveParagraphEmojiNames(idx),
+                emojiStore: this.emojiStore
+              })
             } else {
               Text(`\u3000\u3000${para.text}`)
                 .fontSize(this.vm!.fontSize)
@@ -958,7 +1060,16 @@ struct NovelDetail {
       .onScrollIndex((_start: number, end: number) => {
         if (this.vm && this.vm.paragraphs.length > 0) {
           const pct = Math.min(100, Math.round((end / this.vm.paragraphs.length) * 100));
-          this.vm.saveReadingProgress(pct, encodeDomPos(Math.max(0, end), 0));
+          const pos = encodeDomPos(Math.max(0, end), 0);
+          if (this.scrollSaveTimer !== -1) {
+            clearTimeout(this.scrollSaveTimer);
+          }
+          this.scrollSaveTimer = setTimeout(() => {
+            this.scrollSaveTimer = -1;
+            if (!this.isDisposed && this.vm) {
+              this.vm.saveReadingProgress(pct, pos);
+            }
+          }, 500);
         }
       })
       .onClick(() => {
@@ -1121,9 +1232,13 @@ struct NovelDetail {
         Slider({ value: this.vm?.fontSize || 18, min: 14, max: 28, step: 1 })
           .layoutWeight(1)
           .selectedColor(PixState.currentThemeColor)
-          .onChange((v: number) => {
+          .onChange((v: number, mode: SliderChangeMode) => {
             this.vm?.updateFontSize(v);
-            if (this.vm && this.vm.flipMode !== 'scroll') this.relayoutPages(true);
+            if (mode === SliderChangeMode.End) {
+              if (this.vm && this.vm.flipMode !== 'scroll') this.relayoutPages(true);
+            } else {
+              this.scheduleRelayout();
+            }
           })
       }
       .width('100%')
@@ -1137,9 +1252,13 @@ struct NovelDetail {
         Slider({ value: (this.vm?.lineHeight || 1.8) * 10, min: 13, max: 24, step: 1 })
           .layoutWeight(1)
           .selectedColor(PixState.currentThemeColor)
-          .onChange((v: number) => {
+          .onChange((v: number, mode: SliderChangeMode) => {
             this.vm?.updateLineHeight(v / 10);
-            if (this.vm && this.vm.flipMode !== 'scroll') this.relayoutPages(true);
+            if (mode === SliderChangeMode.End) {
+              if (this.vm && this.vm.flipMode !== 'scroll') this.relayoutPages(true);
+            } else {
+              this.scheduleRelayout();
+            }
           })
       }
       .width('100%')

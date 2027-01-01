@@ -207,7 +207,7 @@ export struct More {
               }
             })
           }
-          .backgroundColor(group.group?.title ? $r('app.color.card_bg') : $r('app.color.card_bg'))
+          .backgroundColor($r('app.color.card_bg'))
           .borderRadius(UIConstants.RADIUS_CARD)
           .animation({ duration: 250, curve: Curve.Ease })
         })

@@ -2,6 +2,34 @@
 
 本项目的所有版本更新日志将记录在本文件中
 
+## [1.7.2] - 2027-01-01
+
+### 安全与存储加固
+
+- 账号凭据 KVStore 升级为加密库 `pixlume_sec`（`encrypt: true`、`autoSync: false`、`securityLevel: S2`），启动时自动从旧明文库平滑迁移并销毁旧库；关闭跨设备同步开关后不再在后台静默同步凭据
+- 彻底清理 `KVdbUtil` 与 `PreferenceUtil` 的明文值日志输出；`Logger` 接入 Debug/Release 级别门控与敏感凭据字段自动脱敏
+- 修复桌面卡片进程仍读取旧版 `active_user_id` 导致多账号失配，以及补全用户详情绕过 `accountState.persistAccounts()` 合并逻辑的问题
+- 修复桌面「灵感图卡」`show_H` R-18 过滤逻辑反转问题，缓存键纳入 `show_H` 状态，切换「不可以瑟瑟」时自动重置 R-18 来源、清理共享预览图并刷新卡片
+- 补齐 `obfuscation-rules.txt` 对 ORM 反射实体、DTO、设置字段与 `route_map.json` 路由 Builder 的 `-keep` 保护白名单；移除废弃的 `ReqwestAdapter`（`ignoreSsl: true`）与 `@kingtous/reqwest` 依赖
+
+### 核心功能与交互修复
+
+- 正式修复并启用插画详情页一镜到底共享元素转场：`LongTakeAnimationProperties` 重构为 `@ObservedV2`、动态获取 `UIContext`、补齐除零保护与 `finishTransition` 必调兜底，在 `Index` / `NaviContainer` / `IllustDetailPage` 挂载并成对注销，释放 `SnapShotUtils` 原生 `PixelMap`；修复首页卡片截图失败直接返回无兜底跳转的问题
+- 重构 `PixivAuth` 401 刷新为按 `userId` 隔离的单飞锁，支持 `X-Request-UserId` 大小写兼容读取、刷新后自动持久化回加密 KVStore、静默刷新不覆写活跃账号，并在切号/删号时清空 `PixivService` 内存缓存
+- 加固 OAuth 登录与账号管理：`WebLogin` 改用 `cryptoFramework` 安全随机生成 PKCE 与 `state` 并补防重入锁、修复 `WebLogin`/`TokenLogin` 误用 `pop(2)`、实现「退出登录」完整清理流程、修复取消添加账号残留标志位及 `AccountInfo` 密码未同步初始化
+- 修复「应用数据」偏好设置导入未写回保存与 `clearCache` 对子目录调用 `unlinkSync` 导致清缓存失败的问题，并修正合并导入文案
+- 修复全屏看图器放大态边缘翻页未通知外层 `onZoomChange(false)`、缓存页残留放大态及 1x 下拉上推 `dy <= 0` 未复位的问题
+- 根治瀑布流返回定位延迟与抢手问题：改为「幕后静默预就位」架构（`Swiper.onChange` 与 `NavDestination.onWillDisappear` 期间无动画居中对齐，彻底移除 `onDisAppear` 延迟滚动与跨 Tab `setTimeout`），新增 `TouchType.Down` 作废护栏、一镜到底动态坐标重算及落地微呼吸聚焦高亮
+- 修复浏览历史打开小说传参 `null`、搜索纯数字小说 ID 错跳插画详情、以及评论楼中楼翻页未传 `repliesNextUrl` 导致重复拉取第 1 页的问题，评论贴图改走 `PixivImageComponent`
+- 修复 `ColorUtils` 透明度 > 50% 有符号 32 位位运算溢出产出非法颜色串的问题
+
+### 下载引擎、阅读器与稳定性优化
+
+- 加固下载引擎：`DownloadsViewModel.removeTask` 同步清理直连/动图待派发队列并取消在途 RCP 请求；重构三类任务统一互斥调度器；4 处 `ImageSource`/文件 `fd` 补全 `try/finally`；修复动图失败重试因空 `url` 不可达的问题；代理模式普通图片下载统一走支持代理的 `DirectDownloader`；文件名生成增加 query 剥离、二次路径清洗与 UTF-8 字节截断
+- 加固 `UgoiraCache`（帧名路径校验、单飞锁、原子落盘与 LRU 淘汰）、`UgoiraPlayer` 卸载保护与 `ShareUtil` 函数式安全占位替换；合入 PR #2 将 `UgoiraCache` 缓存读写/校验/清理全链路改为异步文件 I/O 并为 `UgoiraPlayer` 增加缓存校验期防重入；优化 `DownloadManager` 渲染期同步 IO、进度 `%` 显示与侧滑手势冲突
+- 加固原生小说阅读器与导出：`NovelExportService` / `DownloadsViewModel` 改用转义感知 JSON 状态机提取正文；接入 `EmojiBitmapStore` / `NovelEmojiText` 解决 `[pixivemoji:]` 渲染问题；滚动写库与字号/行距重排增加防抖；`hasNext` 补齐 `viewable` 校验
+- 修复 `PixivData` 泛型与 `getFollowings` 游标防环、收藏多标签重复键编码、`AutoTable`/`Decorators`/`AbsTable` ORM 缺陷、`NetworkModeManager` 探测代际竞态、`HostMap` 补录 Web 桥域名、`TagCollectionService` 写串行锁、多个列表 ViewModel 并发/代际/双游标翻页去重、以及监听器/定时器/避让区双写冲突与 P3 细节瑕疵；新增核心业务单元测试
+
 ## [1.7.1] - 2026-12-27
 
 ### 问题修复

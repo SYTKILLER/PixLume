@@ -14,6 +14,7 @@ export enum EventKey {
 }
 
 export class EventHub {
+  private static listenerMap: Map<EventKey, Map<(data: any) => void, (eventData: emitter.EventData) => void>> = new Map()
 
   static sendEvent(key: EventKey, data: any = null) {
     if (canIUse("SystemCapability.Notification.Emitter")) {
@@ -23,28 +24,53 @@ export class EventHub {
     }
   }
 
-  static on(key: EventKey,callback: (data: any) => void, once: boolean = true) {
-    if (once) {
-      if (canIUse("SystemCapability.Notification.Emitter")) {
-        emitter.off(key)
-      } else {
-        logger.warn('当前设备不支持 emitter.off')
-      }
-    }
-    if (canIUse("SystemCapability.Notification.Emitter")) {
-      emitter.on({ eventId: key }, (data) => {
-        callback(data.data)
-      })
-    } else {
+  /**
+   * 订阅事件
+   * @param replaceExisting 为 true 时先清空该事件的全部既有监听（单订阅者模式）；false 时追加监听
+   */
+  static on(key: EventKey, callback: (data: any) => void, replaceExisting: boolean = true) {
+    if (!canIUse("SystemCapability.Notification.Emitter")) {
       logger.warn('当前设备不支持 emitter.on')
+      return
     }
+    if (replaceExisting) {
+      emitter.off(key)
+      EventHub.listenerMap.delete(key)
+    }
+    let map = EventHub.listenerMap.get(key)
+    if (!map) {
+      map = new Map()
+      EventHub.listenerMap.set(key, map)
+    }
+    const existingWrapper = map.get(callback)
+    if (existingWrapper) {
+      emitter.off(key, existingWrapper)
+    }
+    const wrapper = (eventData: emitter.EventData) => {
+      callback(eventData.data)
+    }
+    map.set(callback, wrapper)
+    emitter.on({ eventId: key }, wrapper)
   }
 
-  static off(key: EventKey) {
-    if (canIUse("SystemCapability.Notification.Emitter")) {
-      emitter.off(key)
-    } else {
+  static off(key: EventKey, callback?: (data: any) => void) {
+    if (!canIUse("SystemCapability.Notification.Emitter")) {
       logger.warn('当前设备不支持 emitter.off')
+      return
+    }
+    if (!callback) {
+      emitter.off(key)
+      EventHub.listenerMap.delete(key)
+      return
+    }
+    const map = EventHub.listenerMap.get(key)
+    const wrapper = map?.get(callback)
+    if (wrapper) {
+      emitter.off(key, wrapper)
+      map!.delete(callback)
+      if (map!.size === 0) {
+        EventHub.listenerMap.delete(key)
+      }
     }
   }
 

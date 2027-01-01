@@ -37,38 +37,65 @@ export struct UgoiraPlayer {
   @Local loading: boolean = false
   @Local progress: number = 0
   @Local errorText: string = ''
+  private isDisposed: boolean = false
+  private checkingCache: boolean = false
+  private playRequested: boolean = false
 
   async aboutToAppear(): Promise<void> {
+    this.isDisposed = false
+    this.checkingCache = true
+    this.playRequested = false
     // 帧缓存命中（此前播过）→ 自动播放；未命中保持预览图等待手动点击（省流量）
     try {
       const cached = await loadCachedUgoiraFrames(_PixState.Context as common.Context, this.illustId, PLAY_SIZE)
-      if (cached) {
+      if (!this.isDisposed && cached) {
         this.applyFrames(cached)
       }
     } catch (e) {
       logger.warn(`cache check failed: ${getErrMsg(e)}`)
+    } finally {
+      this.checkingCache = false
+      if (!this.isDisposed && this.playRequested && !this.framesReady) {
+        this.startPlay()
+      }
+      this.playRequested = false
     }
+  }
+
+  aboutToDisappear(): void {
+    this.isDisposed = true
+    this.playRequested = false
+    this.playing = false
   }
 
   /** 首次播放：拉元数据 → 下载帧包 → 解压 → 就绪即播放 */
   private async startPlay(): Promise<void> {
-    if (this.loading) return
+    if (this.loading || this.isDisposed) return
     this.loading = true
     this.errorText = ''
     this.progress = 0
     try {
       const context = _PixState.Context as common.Context
       const meta: UgoiraMetadata = await pixiv.getUgoiraMetadata(this.illustId)
+      if (this.isDisposed) return
       const frames = await ensureUgoiraFrames(context, this.illustId, meta, PLAY_SIZE,
         (percent: number) => {
-          this.progress = percent
+          if (!this.isDisposed) {
+            this.progress = percent
+          }
         })
-      this.applyFrames(frames)
+      if (!this.isDisposed) {
+        this.applyFrames(frames)
+      }
     } catch (e) {
       logger.error(`startPlay failed: ${getErrMsg(e)}`)
-      this.errorText = '加载失败，点击重试'
+      if (!this.isDisposed) {
+        this.errorText = '加载失败，点击重试'
+      }
     } finally {
-      this.loading = false
+      if (!this.isDisposed) {
+        this.loading = false
+      }
     }
   }
 
@@ -85,7 +112,11 @@ export struct UgoiraPlayer {
   }
 
   private handleTap(): void {
-    if (this.loading) return
+    if (this.loading || this.isDisposed) return
+    if (this.checkingCache) {
+      this.playRequested = true
+      return
+    }
     if (this.errorText !== '' || !this.framesReady) {
       this.startPlay()
       return

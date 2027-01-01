@@ -62,8 +62,17 @@ struct SaveFormat {
       value: '',
       symbolIcon: new SymbolGlyphModifier($r('sys.symbol.save')),
       action: () => {
-        // 保存格式到持久化
-        appSettings.file_name = this.tempFormat.trim() || FunctionConstants.DEFAULT_SAVE_FORMAT;
+        // 清洗非法路径字符与 ..，防止文件名越界或落盘失败
+        const raw = this.tempFormat.trim();
+        const sanitized = raw
+          .replace(/\.\.+/g, '_')
+          .replace(/[\\/:*?"<>|]+/g, '_')
+          .trim();
+        if (raw && sanitized !== raw) {
+          this.tempFormat = sanitized || FunctionConstants.DEFAULT_SAVE_FORMAT;
+          toastUtil.showToast({ message: '已自动移除文件名中的非法字符' });
+        }
+        appSettings.file_name = sanitized || FunctionConstants.DEFAULT_SAVE_FORMAT;
         appSettings.save();
         toastUtil.showToast({ message: $r('app.string.success_save') });
       }

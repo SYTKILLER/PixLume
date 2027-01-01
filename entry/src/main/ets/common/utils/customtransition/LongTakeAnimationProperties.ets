@@ -21,119 +21,215 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import UIConstants from '../../constants/UIConstants';
 import { _PixState } from '../../../entryability/AppState';
 
-const uiContext: UIContext | undefined = AppStorage.get('uiContext');
-
-// 封装自定义镜像转换动画
-@Observed
+// 封装自定义共享元素一镜到底转场动画（ArkUI V2 @ObservedV2）
+@ObservedV2
 export class LongTakeAnimationProperties {
-  public navDestinationBgColor: ResourceColor = UIConstants.INIT_OVERLAY_COLOR;
-  public snapShotOpacity: number = 1;
-  public postPageOpacity: number = 0;
-  public translateX: number = 0;
-  public translateY: number = 0;
-  public scaleValue: number = 1;
-  public clipWidth: Dimension = '100%';
-  public clipHeight: Dimension = '100%';
-  public radius: number = 16;
-  public positionXValue: number = 0;
-  public positionYValue: number = 0;
-  public snapShotSize: SizeOptions = { width: '100%', height: '100%' };
-  public snapShotPositionX: number = 0;
-  public snapShotPositionY: number = 0;
+  @Trace public isActive: boolean = false;
+  @Trace public navDestinationBgColor: ResourceColor = UIConstants.INIT_OVERLAY_COLOR;
+  @Trace public snapShotOpacity: number = 0;
+  @Trace public postPageOpacity: number = 1;
+  @Trace public translateX: number = 0;
+  @Trace public translateY: number = 0;
+  @Trace public scaleValue: number = 1;
+  @Trace public clipWidth: Dimension = '100%';
+  @Trace public clipHeight: Dimension = '100%';
+  @Trace public radius: number = 0;
+  @Trace public positionXValue: number = 0;
+  @Trace public positionYValue: number = 0;
+  @Trace public snapShotSize: SizeOptions = { width: '100%', height: '100%' };
+  @Trace public snapShotPositionX: number = 0;
+  @Trace public snapShotPositionY: number = 0;
+
   private animationCount: number = 0;
   private initScale: number = 1;
   private initTranslateX: number = 0;
   private initTranslateY: number = 0;
-  private initClipWidth: Dimension = 0;
-  private initClipHeight: Dimension = 0;
+  private initClipWidth: Dimension = '100%';
+  private initClipHeight: Dimension = '100%';
   private initPositionValueX: number = 0;
   private initPositionValueY: number = 0;
   private cardItemInfo_px: RectInfoInPx = new RectInfoInPx();
-  private recoverPrePage: () => void = () => {
-  };
+  private hasValidCardRect: boolean = false;
+  private hasValidParams: boolean = false;
+  private recoverPrePage: () => void = () => {};
+  private canPlayBackToCard: () => boolean = () => true;
   private clickedCardId: string = '';
 
-  public init(prePageCardId: string, prePageOnFinish: () => void): void {
-    this.clickedCardId = prePageCardId;
-    this.recoverPrePage = prePageOnFinish;
+  private getUIContext(): UIContext | undefined {
+    if (_PixState.UIContext) {
+      return _PixState.UIContext;
+    }
     try {
-      this.cardItemInfo_px = ComponentAttrUtils.getRectInfoById(_PixState.window.getUIContext(), prePageCardId);
-    } catch (err) {
-      let error = err as BusinessError;
-      hilog.error(0x0000, 'LongTakeAnimationProperties',
-        `init failed. error code=${error.code}, message=${error.message}`);
+      return _PixState.window?.getUIContext();
+    } catch (_e) {
+      return undefined;
     }
   }
 
-  private initParams(): void {
+  public init(
+    prePageCardId: string,
+    prePageOnFinish: () => void,
+    canBackToCard?: () => boolean
+  ): void {
+    this.clickedCardId = prePageCardId;
+    this.recoverPrePage = prePageOnFinish;
+    this.canPlayBackToCard = canBackToCard ?? (() => true);
+    this.hasValidCardRect = false;
+    this.hasValidParams = false;
+
+    const uiContext = this.getUIContext();
+    if (!uiContext || !prePageCardId) {
+      this.setFinalStatus();
+      return;
+    }
+    try {
+      const rect = ComponentAttrUtils.getRectInfoById(uiContext, prePageCardId);
+      if (rect && rect.width > 0 && rect.height > 0) {
+        this.cardItemInfo_px = rect;
+        this.hasValidCardRect = true;
+        this.isActive = true;
+        this.snapShotOpacity = 1;
+        this.postPageOpacity = 0;
+        this.radius = 16;
+      } else {
+        this.setFinalStatus();
+      }
+    } catch (err) {
+      const error = err as BusinessError;
+      hilog.error(0x0000, 'LongTakeAnimationProperties',
+        `init failed. error code=${error.code}, message=${error.message}`);
+      this.setFinalStatus();
+    }
+  }
+
+  private initParams(): boolean {
+    const uiContext = this.getUIContext();
+    const windowWidthPx = _PixState.windowWidth_px || 0;
+    const windowHeightPx = _PixState.windowHeight_px || 0;
+    if (!uiContext || !this.hasValidCardRect || windowWidthPx <= 0 || windowHeightPx <= 0) {
+      this.hasValidParams = false;
+      return false;
+    }
+
     let postNodePositionX_vp: number = 0;
     let postNodePositionY_vp: number = 0;
-    let postNodeWidth_px: number = 0;
-    let postNodeHeight_px: number = 0;
+    let postNodeWidth_px: number = windowWidthPx;
+    let postNodeHeight_px: number = windowHeightPx;
 
     let postNode: FrameNode | null = null;
     try {
-      // 目标 ID = 'Post_Page_Image' + clickedCardId
-      postNode = _PixState.window.getUIContext().getFrameNodeById(CardUtil.getPostPageImageId(this.clickedCardId));
+      const targetId = CardUtil.getPostPageImageId(this.clickedCardId);
+      if (targetId) {
+        postNode = uiContext.getFrameNodeById(targetId);
+      }
     } catch (err) {
-      let error = err as BusinessError;
+      const error = err as BusinessError;
       hilog.error(0x0000, 'LongTakeAnimationProperties',
         `initParams failed. error code=${error.code}, message=${error.message}`);
     }
 
-    if (postNode) {
+    if (postNode && postNode.getMeasuredSize().width > 0 && postNode.getMeasuredSize().height > 0) {
       postNodePositionX_vp = postNode.getPositionToWindowWithTransform().x;
       postNodePositionY_vp = postNode.getPositionToWindowWithTransform().y;
       postNodeWidth_px = postNode.getMeasuredSize().width;
       postNodeHeight_px = postNode.getMeasuredSize().height;
-      hilog.info(0x0000, 'LongTakeAnimationProperties', 'the size is ' + postNodeWidth_px + ' and ' + postNodeHeight_px
-        + ' and ' + uiContext?.vp2px(postNodePositionX_vp) + ' and ' + uiContext?.vp2px(postNodePositionY_vp));
     }
 
+    if (postNodeWidth_px <= 0) {
+      this.hasValidParams = false;
+      return false;
+    }
+
+    const scale = this.cardItemInfo_px.width / postNodeWidth_px;
+    if (!Number.isFinite(scale) || scale <= 0) {
+      this.hasValidParams = false;
+      return false;
+    }
+    this.initScale = Math.min(Math.max(scale, 0.05), 2.0);
+
+    const topAvoidPx = _PixState.topAvoidAreaHeight_px || 0;
     this.initPositionValueX = -postNodePositionX_vp;
     this.initPositionValueY = -postNodePositionY_vp;
-    if (uiContext) {
-      this.snapShotPositionY = postNodePositionY_vp - uiContext?.px2vp(_PixState.topAvoidAreaHeight_px);
-    }
     this.snapShotPositionX = postNodePositionX_vp;
+    this.snapShotPositionY = Math.max(0, postNodePositionY_vp - uiContext.px2vp(topAvoidPx));
 
-    // First calculate the ratio of the width and height of the card to the width and height of the window.
-    this.initScale = this.cardItemInfo_px.width / postNodeWidth_px;
+    const clipHeightPx = this.cardItemInfo_px.height / this.initScale;
+    const clipHeightVp = uiContext.px2vp(clipHeightPx);
+    const translateYPx = this.cardItemInfo_px.top - ((clipHeightPx - clipHeightPx * this.initScale) / 2);
+
     if (!CardUtil.isLargeSize()) {
-      this.initTranslateX = uiContext?.px2vp(this.cardItemInfo_px.left -
-        (_PixState.windowWidth_px - this.cardItemInfo_px.width) / 2) as number;
+      this.initTranslateX = uiContext.px2vp(this.cardItemInfo_px.left - (windowWidthPx - this.cardItemInfo_px.width) / 2);
       this.initClipWidth = '100%';
-      this.initClipHeight = uiContext?.px2vp((this.cardItemInfo_px.height) / this.initScale) as number;
+      this.initClipHeight = clipHeightVp;
       this.snapShotSize = { width: '100%' };
-      this.initTranslateY = uiContext?.px2vp(this.cardItemInfo_px.top -
-        ((uiContext?.vp2px(this.initClipHeight) - uiContext?.vp2px(this.initClipHeight) * this.initScale) /
-          2)) as number;
+      this.initTranslateY = uiContext.px2vp(translateYPx);
     } else {
-      this.initClipHeight = uiContext?.px2vp(this.cardItemInfo_px.height / this.initScale) as number;
-      this.initTranslateY = uiContext?.px2vp(this.cardItemInfo_px.top -
-        ((uiContext?.vp2px(this.initClipHeight) - uiContext?.vp2px(this.initClipHeight) * this.initScale) /
-          2)) as number;
-      this.initClipWidth = uiContext?.px2vp((this.cardItemInfo_px.width) / this.initScale) as number;
-      this.snapShotSize = { width: uiContext?.px2vp(postNodeWidth_px) };
-      this.initTranslateX = uiContext?.px2vp(this.cardItemInfo_px.left -
-        (_PixState.windowWidth_px / 2 - this.cardItemInfo_px.width / 2)) as number;
+      this.initClipHeight = clipHeightVp;
+      this.initTranslateY = uiContext.px2vp(translateYPx);
+      this.initClipWidth = uiContext.px2vp(this.cardItemInfo_px.width / this.initScale);
+      this.snapShotSize = { width: uiContext.px2vp(postNodeWidth_px) };
+      this.initTranslateX = uiContext.px2vp(this.cardItemInfo_px.left - (windowWidthPx / 2 - this.cardItemInfo_px.width / 2));
     }
-    hilog.info(0x0000, 'LongTakeAnimationProperties',
-      'the value is initScale: ' + this.initScale + ' initTranslateX ' + this.initTranslateX
-        + ' initClipWidth ' + this.initClipWidth + ' initClipHeight ' + this.initClipHeight + ' initTranslateY '
-        + this.initTranslateY + ' initPositionValue ' + this.initPositionValueY);
+
+    if (!Number.isFinite(this.initTranslateX) || !Number.isFinite(this.initTranslateY)) {
+      this.hasValidParams = false;
+      return false;
+    }
+
+    this.hasValidParams = true;
+    return true;
+  }
+
+  /**
+   * 底层瀑布流发生过幕后滚动后，若用户滑回初始卡片再返回，重算原卡片最新屏幕坐标；
+   * 取不到有效节点时清空 hasValidParams，退场自动降级为简洁淡出。
+   */
+  public refreshCardRect(): void {
+    const uiContext = this.getUIContext();
+    if (!uiContext || !this.clickedCardId) {
+      this.hasValidParams = false;
+      return;
+    }
+    try {
+      const rect = ComponentAttrUtils.getRectInfoById(uiContext, this.clickedCardId);
+      if (rect && rect.width > 0 && rect.height > 0) {
+        this.cardItemInfo_px = rect;
+        this.hasValidCardRect = true;
+        this.initParams();
+      } else {
+        this.hasValidParams = false;
+      }
+    } catch (_err) {
+      this.hasValidParams = false;
+    }
   }
 
   public doAnimation(transitionProxy: NavigationTransitionProxy): void {
-    if (CustomTransition.getInstance().operation === NavigationOperation.PUSH) {
-      this.initParams();
-      this.doEnterAnimation(transitionProxy);
-    } else if (CustomTransition.getInstance().operation === NavigationOperation.POP) {
+    const operation = CustomTransition.getInstance().operation;
+    if (operation === NavigationOperation.PUSH) {
+      if (this.initParams()) {
+        this.doEnterAnimation(transitionProxy);
+      } else {
+        this.setFinalStatus();
+        transitionProxy.finishTransition();
+      }
+    } else if (operation === NavigationOperation.POP) {
       this.doBackAnimation(transitionProxy);
+    } else {
+      this.setFinalStatus();
+      transitionProxy.finishTransition();
     }
   }
 
   public doEnterAnimation(transitionProxy: NavigationTransitionProxy): void {
+    const uiContext = this.getUIContext();
+    if (!uiContext || !this.hasValidParams) {
+      this.setFinalStatus();
+      transitionProxy.finishTransition();
+      return;
+    }
+
+    this.isActive = true;
     this.scaleValue = this.initScale;
     this.translateX = this.initTranslateX;
     this.clipWidth = this.initClipWidth;
@@ -141,15 +237,18 @@ export class LongTakeAnimationProperties {
     this.translateY = this.initTranslateY;
     this.positionYValue = this.initPositionValueY;
     this.positionXValue = this.initPositionValueX;
+    this.radius = 16;
+    this.snapShotOpacity = 1;
+    this.postPageOpacity = 0;
 
-    let animationCount = ++this.animationCount;
+    const animationCount = ++this.animationCount;
 
-    uiContext?.animateTo({
-      duration: 350,
+    uiContext.animateTo({
+      duration: 320,
       curve: Curve.EaseInOut,
       onFinish: () => {
         if (animationCount === this.animationCount) {
-          this.radius = 0;
+          this.setFinalStatus();
         }
         transitionProxy.finishTransition();
       }
@@ -161,20 +260,20 @@ export class LongTakeAnimationProperties {
       this.clipHeight = '100%';
       this.positionYValue = 0;
       this.positionXValue = 0;
-      this.radius = 34;
+      this.radius = 0;
       this.navDestinationBgColor = UIConstants.FINAL_OVERLAY_COLOR;
     });
 
-    uiContext?.animateTo({
-      delay: 50,
-      duration: 100,
+    uiContext.animateTo({
+      delay: 40,
+      duration: 120,
       curve: Curve.Sharp
     }, () => {
       this.snapShotOpacity = 0;
     });
 
-    uiContext?.animateTo({
-      duration: 100,
+    uiContext.animateTo({
+      duration: 140,
       curve: Curve.Sharp
     }, () => {
       this.postPageOpacity = 1.0;
@@ -183,13 +282,41 @@ export class LongTakeAnimationProperties {
 
   public doBackAnimation(transitionProxy?: NavigationTransitionProxy): void {
     ++this.animationCount;
+    const uiContext = this.getUIContext();
+    const canBackToOrigin = this.hasValidParams && this.canPlayBackToCard();
 
-    uiContext?.animateTo({
-      duration: 350,
+    if (!uiContext) {
+      this.recoverPrePage();
+      this.setFinalStatus();
+      transitionProxy?.finishTransition();
+      return;
+    }
+
+    if (!canBackToOrigin) {
+      // 用户已在 Swiper 中切换到其他作品或截图失效：使用简洁淡出返回，避免飞回错误卡片
+      this.isActive = true;
+      this.snapShotOpacity = 0;
+      uiContext.animateTo({
+        duration: 200,
+        curve: Curve.EaseOut,
+        onFinish: () => {
+          this.recoverPrePage();
+          transitionProxy?.finishTransition();
+        }
+      }, () => {
+        this.postPageOpacity = 0;
+        this.navDestinationBgColor = UIConstants.INIT_OVERLAY_COLOR;
+      });
+      return;
+    }
+
+    this.isActive = true;
+    uiContext.animateTo({
+      duration: 300,
       curve: Curve.EaseInOut,
       onFinish: () => {
         this.recoverPrePage();
-        transitionProxy?.finishTransition()
+        transitionProxy?.finishTransition();
       }
     }, () => {
       this.scaleValue = this.initScale;
@@ -203,26 +330,32 @@ export class LongTakeAnimationProperties {
       this.navDestinationBgColor = UIConstants.INIT_OVERLAY_COLOR;
     });
 
-    uiContext?.animateTo({
-      duration: 50,
-      delay: 150,
+    uiContext.animateTo({
+      duration: 60,
+      delay: 120,
       curve: Curve.Friction
     }, () => {
       this.snapShotOpacity = 1;
     });
 
-    uiContext?.animateTo({
-      duration: 50,
-      delay: 200,
+    uiContext.animateTo({
+      duration: 80,
+      delay: 160,
       curve: Curve.Friction
     }, () => {
       this.postPageOpacity = 0;
     });
   }
 
-  // When you do not go through the custom transition, you need to set the state to the normal final state.
+  // 非自定义转场或转场结束：恢复至正常静态布局，释放变换与裁剪
   public setFinalStatus(): void {
+    this.isActive = false;
     this.navDestinationBgColor = UIConstants.INIT_OVERLAY_COLOR;
+    this.translateX = 0;
+    this.translateY = 0;
+    this.scaleValue = 1;
+    this.positionXValue = 0;
+    this.positionYValue = 0;
     this.clipWidth = '100%';
     this.clipHeight = '100%';
     this.snapShotOpacity = 0;

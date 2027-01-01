@@ -76,7 +76,7 @@ class PreferenceUtil {
     this._ensureInitialized();
     try {
       this._preference!.putSync(key, value);
-      hilog.info(0x000, TAG, `PutSync key: ${key}, value:${value} to cache.`);
+      hilog.info(0x0000, TAG, 'PutSync key: %{public}s (type=%{public}s) to cache.', key, typeof value);
     } catch (error) {
       const err = error as BusinessError;
       hilog.error(0x000, TAG, `Failed to put key '${key}' to cache. Code:${err.code}, Message: ${err.message}`);
@@ -114,7 +114,7 @@ class PreferenceUtil {
     try {
       await this._preference!.put(key, value);
       await this._preference!.flush();
-      hilog.info(0x000, TAG, `Saved key: ${key}, value: ${value}`);
+      hilog.info(0x0000, TAG, 'Saved key: %{public}s (type=%{public}s)', key, typeof value);
     } catch (error) {
       const err = error as BusinessError;
       hilog.error(0x000, TAG, `Failed to save key '${key}'. Code: ${err.code}, Message: ${err.message}`);
@@ -132,7 +132,7 @@ class PreferenceUtil {
     this._ensureInitialized();
     try {
       const value = await this._preference!.get(key, defValue);
-      hilog.info(0x000, TAG, `Retrieved key: ${key}, value: ${value}`);
+      hilog.debug(0x0000, TAG, 'Retrieved key: %{public}s (type=%{public}s)', key, typeof value);
       return value as T;
     } catch (error) {
       const err = error as BusinessError;

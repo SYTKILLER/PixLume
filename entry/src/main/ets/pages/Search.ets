@@ -29,9 +29,9 @@ export struct SearchPage {
 
   private pageInfos: NavPathStack = new NavPathStack();
   aboutToAppear(): void {
-    setTimeout(() => {
-      this.pageInfos.pushPath({ name: 'search_page' }, false)
-    }, 300)
+    if (this.pageInfos.size() === 0) {
+      this.pageInfos.pushPath({ name: 'search_page' }, false);
+    }
   }
 
   build() {

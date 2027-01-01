@@ -101,8 +101,7 @@ export struct Rank {
             rankVM.changeDate(this.selectedDate)
           },
           onCancel: () => {
-            // 重置时间数据为默认
-            rankVM.clearDate()
+            // 取消日期选择时保持当前日期不变
           }
         })
       })
@@ -182,11 +181,8 @@ export struct Rank {
         WaterFlowView({
           contentEndOffset: PixState.FloatTabBarListAvoid,
           illustList: rankVM.getPageData(mode).illusts,
-          scroller: rankVM.flowScroller(mode),
+          scrollSlot: rankVM.flowSlot(mode),
           onCardClick: (illust) => { rankVM.handleIllustClick(illust); },
-          onVisibleRange: (start: number, end: number) => {
-            rankVM.setFlowVisibleRange(mode, start, end)
-          },
           onReachEnd: () => { rankVM.loadMore(mode); }
         }).transition(animation.modeSwitchTransition())
       }

@@ -27,6 +27,8 @@ struct WebLoginPageComponent {
   // URL 相关
   @Local loginUrl: string = '' // 生成完毕才条件渲染 Web，规避空 URL 竞态
   private codeVerifier: string = '';
+  private oauthState: string = '';
+  private callbackHandled: boolean = false;
   private pageStack: NavPathStack = new NavPathStack()
 
   // 加载状态
@@ -44,14 +46,15 @@ struct WebLoginPageComponent {
       this.isLoadingLogin = true;
       this.loadMessage = '正在生成安全验证...';
 
-      // 生成 Code Verifier
+      // 使用密码学安全随机数生成 Code Verifier 与 OAuth state
       this.codeVerifier = this.generateRandomString(64);
+      this.oauthState = this.generateRandomString(32);
 
       // 生成 Code Challenge
       const codeChallenge = await this.generateCodeChallenge(this.codeVerifier);
 
       // 构造登录 URL
-      this.loginUrl = `https://app-api.pixiv.net/web/v1/login?code_challenge=${codeChallenge}&code_challenge_method=S256&client=pixiv-android&redirect_uri=${encodeURIComponent(AppConstants.REDIRECT_URI)}&state=login`;
+      this.loginUrl = `https://app-api.pixiv.net/web/v1/login?code_challenge=${codeChallenge}&code_challenge_method=S256&client=pixiv-android&redirect_uri=${encodeURIComponent(AppConstants.REDIRECT_URI)}&state=${encodeURIComponent(this.oauthState)}`;
 
       logger.info(`Loading Pixiv Login URL: ${this.loginUrl}`);
       // 保持遮罩，等 Web 的 onPageBegin/onError 接管，避免加载间隙露出白屏
@@ -82,9 +85,9 @@ struct WebLoginPageComponent {
   @Builder
   Content() {
     Stack({ alignContent: Alignment.Top }) {
-      // WebView：loginUrl 就绪后才创建，避免 async 初始化未完成就挂载出空 URL 白屏
+      // WebView：初始加载 about:blank，待 onControllerAttached 配置完移动端 UA 与直连桥后再 loadUrl，避免双重请求
       if (this.loginUrl !== '') {
-        Web({ src: this.loginUrl, controller: this.webviewController })
+        Web({ src: 'about:blank', controller: this.webviewController })
           .domStorageAccess(true)
           .javaScriptAccess(true)
           .cacheMode(CacheMode.Default)
@@ -211,15 +214,34 @@ struct WebLoginPageComponent {
 
   // 处理回调，提取 code 并登录
   async handleCallback(url: string) {
-    logger.info(`Callback URL: ${url}`);
+    if (this.callbackHandled) {
+      logger.info('Callback already handled, ignoring duplicate invocation.');
+      return;
+    }
+    this.callbackHandled = true;
+    logger.info(`Callback received.`);
     this.isLoadingLogin = true;
     this.loadMessage = '正在登录...';
+
+    // 校验 OAuth state 防 CSRF（若回调携带 state 参数则必须与发起值完全匹配）
+    const stateMatch = url.match(/[?&]state=([^&]+)/);
+    if (stateMatch) {
+      const returnedState = decodeURIComponent(stateMatch[1]);
+      if (returnedState !== this.oauthState) {
+        logger.error('OAuth state mismatch in callback URL');
+        this.isLoadingLogin = false;
+        this.callbackHandled = false;
+        toastUtil.showToast({ message: '安全验证失败，请重新登录' });
+        return;
+      }
+    }
 
     // 解析 URL 中的 code 参数
     const codeMatch = url.match(/[?&]code=([^&]+)/);
     if (!codeMatch) {
       logger.error('No code found in callback URL');
       this.isLoadingLogin = false;
+      this.callbackHandled = false;
       toastUtil.showToast({ message: '登录失败：未获取到授权码' });
       return;
     }
@@ -231,6 +253,7 @@ struct WebLoginPageComponent {
       await pixiv.loginWithAuthCode(code, this.codeVerifier);
 
       this.loadMessage = '正在保存登录信息...';
+      const addingMode = PixState.isAddingAccount;
       // 登录成功后的标准处理
       PixState.isLoggedIn = true;
 
@@ -243,17 +266,24 @@ struct WebLoginPageComponent {
       this.loadMessage = '登录成功！';
       setTimeout(() => {
         // 根据模式显示不同提示语
-        toastUtil.showToast({ message: PixState.isAddingAccount ? $r('app.string.account_added_successfully') : $r('app.string.login_successfully') });
-        // Pop 2 层直接退账号管理页
-        this.pageStack.pop(2);
+        toastUtil.showToast({ message: addingMode ? $r('app.string.account_added_successfully') : $r('app.string.login_successfully') });
+        if (addingMode) {
+          // 添加账号模式：精确返回账号管理页（pop(2) 首参为 result 而非层数）
+          const idx = this.pageStack.popToName('user_accounts', true);
+          if (idx < 0) {
+            this.pageStack.pop(true);
+            this.pageStack.pop(true);
+          }
+        }
         // 重置添加模式标记
         PixState.isAddingAccount = false;
-      }, 500);
+      }, 400);
 
     } catch (e) {
-      logger.error('Web Login failed: ' + JSON.stringify(e));
+      logger.error('Web Login failed: ' + (e instanceof Error ? e.message : String(e)));
       this.isLoadingLogin = false;
-      toastUtil.showToast({ message: '登录失败：' + (e.message || '未知错误') });
+      this.callbackHandled = false;
+      toastUtil.showToast({ message: '登录失败：' + ((e as Error)?.message || '未知错误') });
     }
   }
 
@@ -264,9 +294,11 @@ struct WebLoginPageComponent {
 
   private generateRandomString(length: number): string {
     const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+    const rand = cryptoFramework.createRandom();
+    const bytes = rand.generateRandomSync(length).data;
     let result = '';
     for (let i = 0; i < length; i++) {
-      result += characters.charAt(Math.floor(Math.random() * characters.length));
+      result += characters.charAt(bytes[i] % characters.length);
     }
     return result;
   }

@@ -6,8 +6,8 @@ export interface IIllustSwiperProvider {
   hasMore: boolean;       // 是否还有更多数据
   isLoading: boolean;     // 是否正在加载
   loadMore(): Promise<void>; // 加载下一页
-  // 可选：详情页返回时回调最后浏览的作品 id，来源列表页据此自动滚动定位（未实现则不动作）
-  onLastViewed?(id: number): void;
+  // 可选：详情页浏览/退场前同步来源列表位置，返回是否触发或排队了滚动（未实现则不动作）
+  onSyncPosition?(id: number): boolean;
 }
 
 // 插画传参

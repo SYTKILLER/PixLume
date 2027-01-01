@@ -1,4 +1,5 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { createLogger } from '../Logger';
 import { networkModeManager } from './NetworkModeManager';
 
@@ -11,26 +12,43 @@ const DOWNLOAD_HEADERS: Record<string, string> = {
 }
 
 /**
- * 直连下载引擎：系统下载服务 request.agent 无法自定义 DNS（域名会被污染），
- * 直连模式下由本引擎接管图片下载 —— RCP 静态 DNS 规则按域名解析到探测胜出的 IP，
- * SNI/证书仍按原域名校验，落盘位置与系统下载器一致（沙箱 Download/Pixiv/Pictures）。
- *
- * 约束：任务入队时定引擎、中途不切换；直连任务不支持暂停/恢复（重启任务重新走本引擎）。
+ * 直连/代理下载引擎：系统下载服务 request.agent 无法自定义 DNS 也无法走应用内自定义代理，
+ * 直连或代理模式下由本引擎接管下载 —— 代理优先，否则按静态 DNS 规则解析到探测胜出 IP，
+ * SNI/证书仍按原域名校验。支持按 taskId 即时取消在途请求。
  */
 export class DirectDownloader {
   private session: rcp.Session = rcp.createSession();
+  private activeRequests: Map<string, rcp.Request> = new Map();
+
+  /** 取消指定 taskId 对应的在途请求 */
+  cancel(taskId: string): void {
+    const req = this.activeRequests.get(taskId);
+    if (!req) return;
+    this.activeRequests.delete(taskId);
+    try {
+      this.session.cancel(req);
+      logger.info(`cancelled direct download: ${taskId}`);
+    } catch (e) {
+      logger.warn(`cancel direct download failed (${taskId}): ${getErrMsg(e)}`);
+    }
+  }
 
   /**
-   * 下载文件到指定路径
+   * 下载文件到指定路径（先落盘 .tmp 再原子重命名，避免中断残留半截损坏文件）
    * @returns 是否成功（HTTP 2xx）
    */
   async download(
     url: string,
     filePath: string,
-    onProgress?: (percent: number, transferredSize?: number, totalSize?: number) => void
+    onProgress?: (percent: number, transferredSize?: number, totalSize?: number) => void,
+    taskId?: string
   ): Promise<boolean> {
+    const tmpPath = `${filePath}.tmp_${Date.now()}`;
+    const request = new rcp.Request(url, 'GET');
+    if (taskId) {
+      this.activeRequests.set(taskId, request);
+    }
     try {
-      const request = new rcp.Request(url, 'GET');
       request.headers = DOWNLOAD_HEADERS;
       const requestConfiguration: rcp.Configuration = {
         transfer: { timeout: { connectMs: 15000, transferMs: 600000, inactivityMs: 30000 } },
@@ -56,17 +74,34 @@ export class DirectDownloader {
         };
       }
       request.configuration = requestConfiguration;
-      request.destination = { kind: 'file', file: filePath };
+      request.destination = { kind: 'file', file: tmpPath };
       const response = await this.session.fetch(request);
       const ok = response.statusCode >= 200 && response.statusCode < 300;
       if (!ok) {
         logger.warn(`download ${url} -> http ${response.statusCode}`);
+        this.safeUnlink(tmpPath);
+        return false;
       }
-      return ok;
+      this.safeUnlink(filePath);
+      fs.renameSync(tmpPath, filePath);
+      return true;
     } catch (e) {
+      this.safeUnlink(tmpPath);
       logger.error(`download failed: ${url}, ${getErrMsg(e)}`);
       return false;
+    } finally {
+      if (taskId) {
+        this.activeRequests.delete(taskId);
+      }
     }
+  }
+
+  private safeUnlink(path: string): void {
+    try {
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+    } catch (_e) { /* ignore */ }
   }
 }
 

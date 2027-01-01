@@ -1,5 +1,5 @@
-import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
-import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
+import { DetailPageParams, IIllustSwiperProvider, NovelDetailParams } from '../common/entity/DetailEntity';
+import { FlowScrollSlot } from '../common/utils/FlowScrollUtil';
 import SearchHistoryInfo from '../common/entity/SearchHistoryInfo';
 import { generateSuggestions, SuggestionItem } from '../common/entity/SearchSuggestion';
 import { PixState, _PixState } from '../entryability/AppState';
@@ -29,6 +29,8 @@ export class SearchViewModel implements IIllustSwiperProvider {
 
   // 搜索历史
   @Trace searchHistory: SearchHistoryInfo[] = []
+  // 竞态代际号：切关键词/类型/筛选时递增，丢弃旧请求在途返回
+  private searchSeq: number = 0;
   // 推荐标签
   @Trace trendingTags: PixivTrendingTag[] = [];
   // 猜你喜欢（随机抽样的收藏标签）
@@ -120,22 +122,14 @@ export class SearchViewModel implements IIllustSwiperProvider {
   get isLoading(): boolean { return this.isLoadingMore; }
   async loadMore(): Promise<void> { await this.loadMoreSearchResult(); }
 
-  /** 内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
-  flowScroller: Scroller = new Scroller();
-  // 瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
-  flowVisStart: number = 0;
-  flowVisEnd: number = -1;
+  /** 内层瀑布流定位槽位：详情页幕后静默预就位 */
+  flowSlot: FlowScrollSlot = new FlowScrollSlot();
 
-  recordFlowVisibleRange(start: number, end: number) {
-    this.flowVisStart = start;
-    this.flowVisEnd = end;
-  }
-
-  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
-  onLastViewed(id: number) {
+  /** 详情页浏览/退场前幕后静默同步位置 */
+  onSyncPosition(id: number): boolean {
     const idx = this.resultIllusts.findIndex(i => i.id === id);
-    if (idx < 0) return;
-    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd);
+    if (idx < 0) return false;
+    return this.flowSlot.alignToIndex(idx);
   }
 
   /**
@@ -225,11 +219,14 @@ export class SearchViewModel implements IIllustSwiperProvider {
     }
     if (!shouldRequest) return;
 
+    const reqSeq = ++this.searchSeq;
+    const reqType = this.searchType;
+    const reqKeyword = this.keyword;
     const word = this.buildRequestWord();
     // 人气优先：官方 API 的 sort=popular_desc 仅对 Premium 生效，免费账号会被静默忽略。
     // 参考 Pixiv-Shaft 的免费方案：改用 date_desc + 收藏数门槛近似热度排序，
     // 并把热门预览（popular-preview 接口）合并到头部，页内按收藏数降序。
-    const isPopular = this.filterSort === 'popular_desc' && this.searchType !== 'user';
+    const isPopular = this.filterSort === 'popular_desc' && reqType !== 'user';
     const minBookmark = this.effectiveMinBookmark();
     const options: SearchFilterOptions = {
       sort: isPopular ? 'date_desc' : this.filterSort,
@@ -237,38 +234,43 @@ export class SearchViewModel implements IIllustSwiperProvider {
       minBookmark,
     };
     try {
-      if (this.searchType === 'illust') {
+      if (reqType === 'illust') {
         const data = await pixiv.searchIllust(word, undefined, options);
+        if (reqSeq !== this.searchSeq) return;
         let illusts = (data.illusts as PixivIllust[]) || [];
         if (isPopular) {
           // 合并热门预览结果到头部
           try {
             const preview = await pixiv.getPopularPreview(word);
+            if (reqSeq !== this.searchSeq) return;
             const ids = new Set(illusts.map(i => i.id));
             const hot = ((preview.illusts as PixivIllust[]) || [])
               .filter(i => !ids.has(i.id));
             illusts = hot.concat(illusts);
           } catch (e) { logger.warn('热门预览获取失败，忽略'); }
         }
+        if (reqSeq !== this.searchSeq) return;
         this.resultIllusts = this.postProcessIllusts(illusts, isPopular, minBookmark);
         this.IllustNextUrl = data.next_url || '';
-        this.lastSearchedIllustKeyword = this.keyword;
+        this.lastSearchedIllustKeyword = reqKeyword;
       }
       // 小说搜索逻辑
-      else if (this.searchType === 'novel') {
+      else if (reqType === 'novel') {
         const data = await pixiv.searchNovel(word, undefined, options);
+        if (reqSeq !== this.searchSeq) return;
         const novels = (data.novels as PixivNovel[]) || [];
         this.resultNovels = this.postProcessNovels(novels, isPopular, minBookmark);
         this.novelNextUrl = data.next_url || '';
-        this.lastSearchedNovelKeyword = this.keyword;
+        this.lastSearchedNovelKeyword = reqKeyword;
       }
       else {
-        const data = await pixiv.searchUser(this.keyword);
-        this.resultUsers = data.user_previews;
+        const data = await pixiv.searchUser(reqKeyword);
+        if (reqSeq !== this.searchSeq) return;
+        this.resultUsers = data.user_previews || [];
         this.userNextUrl = data.next_url || '';
-        this.lastSearchedUserKeyword = this.keyword;
+        this.lastSearchedUserKeyword = reqKeyword;
       }
-    } catch (e) { logger.error(`[搜索异常] ${JSON.stringify(e)}`); }
+    } catch (e) { logger.error(`[搜索异常] ${e instanceof Error ? e.message : String(e)}`); }
   }
 
   /**
@@ -320,18 +322,22 @@ export class SearchViewModel implements IIllustSwiperProvider {
     }
 
     this.isLoadingMore = true;
+    const reqSeq = this.searchSeq;
+    const reqType = this.searchType;
     // 翻页结果同样需要本地兜底过滤（服务端可能忽略收藏数参数）与人气页内排序
-    const popular = this.filterSort === 'popular_desc' && this.searchType !== 'user';
+    const popular = this.filterSort === 'popular_desc' && reqType !== 'user';
     const minBookmark = this.effectiveMinBookmark();
     // 本地过滤可能把整页滤空，此时自动续拉下一页（最多连续 5 页）
     const MAX_EMPTY_PAGES = 5;
     try {
       let url: string | undefined = nextUrl;
       for (let page = 0; page < MAX_EMPTY_PAGES && url; page++) {
+        if (reqSeq !== this.searchSeq) break;
         const pageUrl: string = url;
         let appended = 0;
-        if (this.searchType === 'illust') {
+        if (reqType === 'illust') {
           const data = await pixiv.searchIllust('', pageUrl);
+          if (reqSeq !== this.searchSeq) break;
           const list = this.postProcessIllusts((data.illusts as PixivIllust[]) || [], popular, minBookmark);
           // 翻页窗口可能重叠，去重后再追加，避免列表与详情 Swiper 出现重复 key
           const existingIds = new Set(this.resultIllusts.map(i => i.id));
@@ -340,8 +346,9 @@ export class SearchViewModel implements IIllustSwiperProvider {
           this.resultIllusts.push(...unique);
           url = data.next_url || undefined;
           this.IllustNextUrl = url || '';
-        } else if (this.searchType === 'novel') {
+        } else if (reqType === 'novel') {
           const data = await pixiv.searchNovel('', pageUrl);
+          if (reqSeq !== this.searchSeq) break;
           const list = this.postProcessNovels((data.novels as PixivNovel[]) || [], popular, minBookmark);
           const existingIds = new Set(this.resultNovels.map(i => i.id));
           const unique = list.filter(i => !existingIds.has(i.id));
@@ -351,8 +358,11 @@ export class SearchViewModel implements IIllustSwiperProvider {
           this.novelNextUrl = url || '';
         } else {
           const data = await pixiv.searchUser('', pageUrl);
-          appended = data.user_previews.length;
-          this.resultUsers.push(...data.user_previews);
+          if (reqSeq !== this.searchSeq) break;
+          const existingUserIds = new Set(this.resultUsers.map(u => u.user.id));
+          const uniqueUsers = (data.user_previews || []).filter(u => u?.user && !existingUserIds.has(u.user.id));
+          appended = uniqueUsers.length;
+          this.resultUsers.push(...uniqueUsers);
           url = data.next_url || undefined;
           this.userNextUrl = url || '';
         }
@@ -360,7 +370,7 @@ export class SearchViewModel implements IIllustSwiperProvider {
         if (appended > 0 || minBookmark === 0) break;
       }
     } catch (e) {
-      logger.error(`[加载更多失败] 错误详情: ${JSON.stringify(e)}`);
+      logger.error(`[加载更多失败] 错误详情: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       this.isLoadingMore = false;
     }
@@ -389,14 +399,17 @@ export class SearchViewModel implements IIllustSwiperProvider {
     this.doSearch(force);
   }
 
-  /** 纯数字 ID 直达：插画/小说 → 作品详情，画师 → 画师详情 */
+  /** 纯数字 ID 直达：插画 → illust_detail，小说 → novel_detail，画师 → user_detail */
   private jumpToDetail(idText: string, type: 'illust' | 'user' | 'novel') {
     const id = Number(idText);
-    const params: DetailPageParams = { id };
     if (type === 'user') {
+      const params: DetailPageParams = { id };
       PixState.pageStack.pushPathByName('user_detail', params, true);
+    } else if (type === 'novel') {
+      const params: NovelDetailParams = { id };
+      PixState.pageStack.pushPathByName('novel_detail', params, true);
     } else {
-      // 插画与小说详情共用路由，由详情页按 id 拉取
+      const params: DetailPageParams = { id };
       PixState.pageStack.pushPathByName('illust_detail', params, true);
     }
   }

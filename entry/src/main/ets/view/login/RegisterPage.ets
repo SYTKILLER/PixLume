@@ -42,14 +42,20 @@ struct RegisterPageComponent {
         .onPageBegin(() => {
           this.pageLoading = true
         })
+        .onProgressChange((event) => {
+          if (event) {
+            this.loadProgress = event.newProgress
+          }
+        })
         .onPageEnd(() => {
           this.pageLoading = false
+          this.loadProgress = 100
         })
 
       // 顶部细进度线 + 加载指示
       if (this.pageLoading) {
         Column() {
-          Progress({ value: this.loadProgress + 15, total: 100, type: ProgressType.Linear })
+          Progress({ value: Math.min(100, Math.max(15, this.loadProgress)), total: 100, type: ProgressType.Linear })
             .color($r('app.color.brand'))
             .style({ strokeWidth: 2 })
             .width('100%')

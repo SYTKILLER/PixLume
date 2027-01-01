@@ -8,7 +8,7 @@ import { blockSettings } from "../../common/utils/BlockSettings"
 import { networkModeManager } from "../../common/utils/network/NetworkModeManager"
 import { ContinuationUtil } from "../../common/utils/ContinuationUtil"
 import { accountSync } from "../../services/AccountSync"
-import { requestWidgetRefresh } from "../../common/utils/widget/WidgetService"
+import { requestWidgetRefresh, widgetService } from "../../common/utils/widget/WidgetService"
 import { SettingsUtils } from "../../common/utils/SettingsUtils"
 import { toastUtil } from "../../common/utils/ToastUtils"
 import { CustomListItem } from "../../components/CusItemBuilder"
@@ -204,13 +204,26 @@ struct UserSettings {
         id: 'no_H',
         value: !appSettings.show_H,
         onChange: (value) => {
-          if (value) {
+          const disallowR18 = value as boolean
+          if (disallowR18) {
             toastUtil.showToast({ message: '不可以瑟瑟哦' })
           } else {
             toastUtil.showToast({ message: '可以瑟瑟' })
-          };
-          appSettings.show_H = !value as boolean
-          appSettings.save()
+          }
+          appSettings.show_H = !disallowR18
+          // 关闭 R-18 时若桌面卡片来源为 R-18 榜单则回退到推荐
+          if (!appSettings.show_H && appSettings.card_image_source.includes('r18')) {
+            appSettings.card_image_source = 'recommend'
+          }
+          appSettings.save().then(() => {
+            const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined
+            if (ctx) {
+              if (!appSettings.show_H) {
+                widgetService.clearSharedCache(ctx)
+              }
+              requestWidgetRefresh(ctx)
+            }
+          })
         }
       }),
       new CustomItemInfo({
@@ -348,7 +361,7 @@ struct UserSettings {
         iconBg: '#5AC8FA',
         title: $r('app.string.download_after_collecting'),
         type: ItemActionType.TOGGLE,
-        id: '',
+        id: 'download_after_collecting',
         value: appSettings.download_after_collecting,
         onChange: (value) => {
           appSettings.download_after_collecting = value as boolean

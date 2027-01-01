@@ -55,6 +55,8 @@ export class NetworkModeManager {
   /** 自动模式探测双双失败时置位，UI 就绪后由 EntryAbility 消费并 toast */
   private pendingFailureNotice: boolean = false
   private bootstrapped: boolean = false
+  /** 模式切换代际号：快速切换 on -> off -> auto 时丢弃过期后台探测回调 */
+  private probeEpoch: number = 0
 
   /**
    * 启动探测入口。耗时预算：关闭 0ms；开启 0ms（后台刷新）；自动 ≤~2s（两路探测并行）
@@ -107,12 +109,13 @@ export class NetworkModeManager {
    * 设置项变更回调（设置页调用）。API 链路逐请求查询、立即生效；
    * 图片链路的 DNS 规则若未能即时生效，重启后完全生效。
    */
-  onSettingChanged(value: string): void {
-    this.setting = (value as DirectConnectSetting) || 'auto'
-    logger.info(`onSettingChanged: ${this.setting}`)
+  onSettingChanged(value?: string): void {
+    this.probeEpoch++;
+    this.setting = ((value ?? appSettings.direct_connect_mode) as DirectConnectSetting) || 'auto';
+    logger.info(`onSettingChanged: ${this.setting}`);
     if (this.setting === 'off') {
       this.resolvedMode = 'normal'
-      // 以空规则覆盖，尽量即时停用图片直连（覆盖语义未经文档保证，真机验证）
+      // 以空规则覆盖，尽量即时停用图片直连
       try {
         ImageKnife.getInstance().setGlobalDnsOption(new DnsOption())
       } catch (e) {
@@ -330,18 +333,22 @@ export class NetworkModeManager {
     return value
   }
 
-  /** 自动模式的后台重探测（设置切回自动时触发） */
+  /** 自动模式的后台重探测（设置切回自动时触发，带 probeEpoch 防止过期回包覆写） */
   private async reprobeAutoInBackground(): Promise<void> {
+    const epoch = this.probeEpoch;
     const normalOk = await probeNormalEndpoint(NORMAL_PROBE_TIMEOUT_MS)
+    if (epoch !== this.probeEpoch || this.setting !== 'auto') return;
     if (normalOk) {
       this.resolvedMode = 'normal'
       toastUtil.showToast({ message: '直连模式：自动（当前普通网络可用）' })
       return
     }
     const ip = await probeHostCandidates(DIRECT_PROBE_HOST, DIRECT_PROBE_TIMEOUT_MS)
+    if (epoch !== this.probeEpoch || this.setting !== 'auto') return;
     if (ip) {
       this.resolvedMode = 'direct'
       await this.refreshAllWinners()
+      if (epoch !== this.probeEpoch || this.setting !== 'auto') return;
       this.applyImageDns()
       toastUtil.showToast({ message: `已切换为直连 · ${ip}` })
     } else {
@@ -350,31 +357,43 @@ export class NetworkModeManager {
     }
   }
 
-  /** 后台刷新全部主机的胜出 IP，完成后重下图片规则 */
+  /** 后台刷新全部主机的胜出 IP，完成后在非关闭且非代理态下重下图片规则 */
   private refreshAllWinnersInBackground(): void {
+    const epoch = this.probeEpoch;
     this.refreshAllWinners().then(() => {
-      if (this.resolvedMode === 'direct') {
+      if (epoch === this.probeEpoch && this.setting !== 'off' && !this.isProxyActive && this.resolvedMode === 'direct') {
         this.applyImageDns()
       }
     })
   }
 
-  /** 并行探测映射表内全部主机，胜出 IP 写内存 + 持久化 */
+  /** 并行探测映射表内全部主机，仅覆盖本次探测成功的主机 IP（避免全失败清空历史胜出 IP） */
   private async refreshAllWinners(): Promise<void> {
     const hosts = Object.keys(DIRECT_HOST_CANDIDATES)
     const results = await Promise.all(hosts.map((h: string) => probeHostCandidates(h, DIRECT_PROBE_TIMEOUT_MS)))
-    const next: Record<string, string> = {}
+    let okCount = 0;
+    const merged: Record<string, string> = {};
+    for (const prevHost of Object.keys(this.winners)) {
+      merged[prevHost] = this.winners[prevHost];
+    }
     for (let i = 0; i < hosts.length; i++) {
       const ip = results[i]
-      if (ip) next[hosts[i]] = ip
+      if (ip) {
+        merged[hosts[i]] = ip
+        okCount++
+      }
     }
-    this.winners = next
-    if (next[DIRECT_PROBE_HOST]) {
-      this.lastProbeIp = next[DIRECT_PROBE_HOST]
+    if (okCount === 0) {
+      logger.warn(`refreshAllWinners: 0/${hosts.length} hosts OK, keeping previous winners`);
+      return;
+    }
+    this.winners = merged
+    if (merged[DIRECT_PROBE_HOST]) {
+      this.lastProbeIp = merged[DIRECT_PROBE_HOST]
     }
     try {
-      await preferenceUtil.put(AppConstants.KEY_DIRECT_WINNERS, JSON.stringify(next))
-      logger.info(`refreshAllWinners: ${Object.keys(next).length}/${hosts.length} hosts OK`)
+      await preferenceUtil.put(AppConstants.KEY_DIRECT_WINNERS, JSON.stringify(merged))
+      logger.info(`refreshAllWinners: ${okCount}/${hosts.length} hosts OK`)
     } catch (e) {
       logger.warn(`persist winners failed: ${getErrMsg(e)}`)
     }
@@ -382,6 +401,9 @@ export class NetworkModeManager {
 
   /** 把胜出 IP 下发给 ImageKnife（图片链路的直连规则，静态 DNS + 原 SNI/证书校验） */
   private applyImageDns(): void {
+    if (this.setting === 'off' || this.isProxyActive) {
+      return;
+    }
     try {
       const hosts = Object.keys(this.winners)
       if (hosts.length === 0) return

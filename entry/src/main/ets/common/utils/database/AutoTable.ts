@@ -76,10 +76,11 @@ export default abstract class AutoTable<T> extends AbsTable<T> {
       if (col.unique) definition += ' UNIQUE';
       if (col.notNull) definition += ' NOT NULL';
 
-      // 字符串类型的 defaultValue 必须加上单引号，否则 SQL 会报错
+      // 字符串类型的 defaultValue 做单引号转义并加单引号，防止 SQL 语法错误
       if (col.defaultValue !== undefined) {
         if (col.type === 'TEXT') {
-          definition += ` DEFAULT '${col.defaultValue}'`;
+          const escaped = String(col.defaultValue).replace(/'/g, "''");
+          definition += ` DEFAULT '${escaped}'`;
         } else {
           definition += ` DEFAULT ${col.defaultValue}`;
         }
@@ -125,13 +126,14 @@ export default abstract class AutoTable<T> extends AbsTable<T> {
           if (col.notNull) alterSql += ' NOT NULL';
           if (col.defaultValue !== undefined) {
             if (col.type === 'TEXT') {
-              alterSql += ` DEFAULT '${col.defaultValue}'`;
+              const escaped = String(col.defaultValue).replace(/'/g, "''");
+              alterSql += ` DEFAULT '${escaped}'`;
             } else {
               alterSql += ` DEFAULT ${col.defaultValue}`;
             }
           } else if (col.notNull) {
             if (col.type === 'TEXT') alterSql += " DEFAULT ''";
-            else if (col.type === 'INTEGER' || col.type === 'REAL') alterSql += " DEFAULT 0";
+            else if (col.type === 'INTEGER' || col.type === 'REAL' || col.type === 'BOOLEAN') alterSql += " DEFAULT 0";
           }
           logger.info(`[DB_MIGRATE] 准备执行迁移 SQL: ${alterSql}`);
           await db.executeSql(alterSql);
@@ -206,13 +208,16 @@ export default abstract class AutoTable<T> extends AbsTable<T> {
       const columnName = col.name || col.propertyKey;
       let value: any;
       try {
+        const colIdx = cursor.getColumnIndex(columnName);
         if (col.type === 'INTEGER') {
-          value = cursor.getLong(cursor.getColumnIndex(columnName));
+          value = cursor.getLong(colIdx);
+        } else if (col.type === 'REAL') {
+          value = cursor.getDouble(colIdx);
         } else if (col.type === 'BOOLEAN') {
-          value = cursor.getLong(cursor.getColumnIndex(columnName)) > 0;
+          value = cursor.getLong(colIdx) > 0;
         } else {
           // 默认为 TEXT
-          value = cursor.getString(cursor.getColumnIndex(columnName));
+          value = cursor.getString(colIdx);
         }
         item[col.propertyKey] = value;
       } catch (error) {

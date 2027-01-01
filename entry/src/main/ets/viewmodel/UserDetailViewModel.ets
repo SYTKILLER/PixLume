@@ -5,7 +5,7 @@ import { createLogger } from '../common/utils/Logger';
 import { toastUtil } from '../common/utils/ToastUtils';
 import { pixiv } from '../services/PixivService';
 import { DetailPageParams, IIllustSwiperProvider } from '../common/entity/DetailEntity';
-import { scrollFlowToLastViewed } from '../common/utils/FlowScrollUtil';
+import { FlowScrollSlot } from '../common/utils/FlowScrollUtil';
 
 const logger = createLogger('UserDetailViewModel')
 
@@ -48,16 +48,13 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
   private hasLoadedMangas: boolean = false;
   private hasLoadedNovels: boolean = false;
 
-  // 外层 List 滚动器（页头 + 内容区）与内层瀑布流滚动器：详情页返回时自动定位到最后浏览的作品
+  // 外层 List 滚动器（页头 + 内容区）与内层插画/漫画瀑布流定位槽位
   listScroller: Scroller = new Scroller();
-  flowScroller: Scroller = new Scroller();
-  // 瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断
-  flowVisStart: number = 0;
-  flowVisEnd: number = -1;
+  illustSlot: FlowScrollSlot = new FlowScrollSlot();
+  mangaSlot: FlowScrollSlot = new FlowScrollSlot();
 
-  recordFlowVisibleRange(start: number, end: number) {
-    this.flowVisStart = start;
-    this.flowVisEnd = end;
+  flowSlot(tab: number): FlowScrollSlot {
+    return tab === 1 ? this.mangaSlot : this.illustSlot;
   }
 
   // 嵌套滚动配置
@@ -89,8 +86,13 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
     await this.loadMoreCurrentData();
   }
 
+  private currentUserId: number = 0;
+  private loadEpoch: number = 0;
+
   async onReady(ctx: NavDestinationContext, params: UserDetailParams) {
     const userId = params.id;
+    this.loadEpoch++;
+    this.currentUserId = userId;
     // 初始化状态
     this.userIllusts = [];           // 清空插画列表
     this.userMangas = [];            // 清空漫画列表
@@ -104,6 +106,9 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
     this.hasLoadedIllusts = false;   // 重置“已加载”标志位
     this.hasLoadedMangas = false;
     this.hasLoadedNovels = false;
+    this.isIllustLoading = false;
+    this.isMangaLoading = false;
+    this.isNovelLoading = false;
     this.tabIndex = 0;               // 默认回到第一个 Tab (插画)
     this.isFollowPrivate = false;    // 重置关注方式（预加载数据无此信息，等待详情接口校正）
     this.followLocalDirty = false;
@@ -125,11 +130,13 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
 
   // --- 核心数据加载 ---
   async loadUserDetail(userId: number) {
+    const epoch = this.loadEpoch;
     this.isDetailLoading = true;
     logger.debug(`[loadUserDetail] Requesting userId=${userId}`);
 
     try {
       const data = await pixiv.getUserDetail(userId);
+      if (epoch !== this.loadEpoch) return;
       this.userData = data;
       // 更新关注状态
       this.isFollow = data.user?.is_followed ?? false;
@@ -145,126 +152,141 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
       // 清理预加载数据
       this.preUserData = null;
       // follow-detail 校正关注方式（公开/私密）：失败静默，保持 is_followed 兜底
-      this.syncFollowDetail(userId);
+      this.syncFollowDetail(userId, epoch);
     } catch (e) {
+      if (epoch !== this.loadEpoch) return;
       logger.error(`[loadUserDetail] Failed name: ${e.name}, message: ${e.message}`);
       toastUtil.showToast({ message: `加载用户信息失败, ${e.message}` });
     } finally {
-      this.isDetailLoading = false;
+      if (epoch === this.loadEpoch) {
+        this.isDetailLoading = false;
+      }
     }
   }
 
   /** 查询目标用户的关注详情，精确校正 isFollow 与公开/私密状态 */
-  private async syncFollowDetail(userId: number) {
+  private async syncFollowDetail(userId: number, epoch: number) {
     try {
       const detail = await pixiv.getUserFollowDetail(userId);
-      if (this.followLocalDirty) return; // 用户已手动操作，以本地为准
+      if (epoch !== this.loadEpoch || this.followLocalDirty) return;
       this.isFollow = detail.is_followed;
       this.isFollowPrivate = detail.is_followed && detail.restrict === 'private';
       if (this.userData?.user) this.userData.user.is_followed = detail.is_followed;
       logger.debug(`[syncFollowDetail] UserId: ${userId}, IsFollowed: ${detail.is_followed}, Restrict: ${detail.restrict}`);
     } catch (e) {
-      logger.warn(`[syncFollowDetail] Failed: ${JSON.stringify(e)}`);
+      logger.warn(`[syncFollowDetail] Failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
   async loadUserIllusts(userId: number, url?: string) {
     const isLoadMore = !!url;
-    // 防止重复请求
+    if (this.isIllustLoading) return;
     if (!isLoadMore && this.hasLoadedIllusts) {
       logger.debug(`[loadUserIllusts] Skipped (already loaded). UserId: ${userId}`);
       return;
     }
+    const epoch = this.loadEpoch;
     this.isIllustLoading = true;
     logger.debug(`[loadUserIllusts] ${isLoadMore ? 'LoadMore' : 'Init'}. UserId: ${userId}, NextUrl: ${url ? 'Exists' : 'None'}`);
 
     try {
       const data = await pixiv.getUserIllusts(userId, 'illust', url);
+      if (epoch !== this.loadEpoch) return;
       const newIllusts = data.illusts || [];
 
       if (isLoadMore) {
-        this.userIllusts.push(...newIllusts);
+        const existingIds = new Set(this.userIllusts.map(i => i.id));
+        this.userIllusts = [...this.userIllusts, ...newIllusts.filter(i => !existingIds.has(i.id))];
       } else {
         this.userIllusts = newIllusts;
       }
 
       this.nextIllustUrl = data.next_url || '';
       this.hasLoadedIllusts = true;
-      // 插画加载成功
       logger.debug(`[loadUserIllusts] Success. NewItems: ${newIllusts.length}, Total: ${this.userIllusts.length}, HasNext: ${!!this.nextIllustUrl}`);
     } catch (e) {
-      logger.error(`[loadUserIllusts] Failed: ${JSON.stringify(e)}`);
+      logger.error(`[loadUserIllusts] Failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      this.isIllustLoading = false;
+      if (epoch === this.loadEpoch) {
+        this.isIllustLoading = false;
+      }
     }
   }
 
   async loadUserMangas(userId: number, url?: string) {
     const isLoadMore = !!url;
-    // 防止重复请求
+    if (this.isMangaLoading) return;
     if (!isLoadMore && this.hasLoadedMangas) {
       logger.debug(`[loadUserMangas] Skipped (already loaded). UserId: ${userId}`);
       return;
     }
+    const epoch = this.loadEpoch;
     this.isMangaLoading = true;
     logger.debug(`[loadUserMangas] ${isLoadMore ? 'LoadMore' : 'Init'}. UserId: ${userId}, NextUrl: ${url ? 'Exists' : 'None'}`);
 
     try {
       const data = await pixiv.getUserIllusts(userId, 'manga', url);
+      if (epoch !== this.loadEpoch) return;
       const newMangas = data.illusts || [];
 
       if (isLoadMore) {
-        this.userMangas.push(...newMangas);
+        const existingIds = new Set(this.userMangas.map(i => i.id));
+        this.userMangas = [...this.userMangas, ...newMangas.filter(i => !existingIds.has(i.id))];
       } else {
         this.userMangas = newMangas;
       }
 
       this.nextMangaUrl = data.next_url || '';
       this.hasLoadedMangas = true;
-      // 漫画加载成功
       logger.debug(`[loadUserMangas] Success. NewItems: ${newMangas.length}, Total: ${this.userMangas.length}, HasNext: ${!!this.nextMangaUrl}`);
     } catch (e) {
-      logger.error(`[loadUserMangas] Failed: ${JSON.stringify(e)}`);
+      logger.error(`[loadUserMangas] Failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      this.isMangaLoading = false;
+      if (epoch === this.loadEpoch) {
+        this.isMangaLoading = false;
+      }
     }
   }
 
   async loadUserNovels(userId: number, url?: string) {
     const isLoadMore = !!url;
-    // 防止重复请求
+    if (this.isNovelLoading) return;
     if (!isLoadMore && this.hasLoadedNovels) {
       logger.debug(`[loadUserNovels] Skipped (already loaded). UserId: ${userId}`);
       return;
     }
+    const epoch = this.loadEpoch;
     this.isNovelLoading = true;
     logger.debug(`[loadUserNovels] ${isLoadMore ? 'LoadMore' : 'Init'}. UserId: ${userId}, NextUrl: ${url ? 'Exists' : 'None'}`);
 
     try {
       const data = await pixiv.getUserNovels(userId, url);
+      if (epoch !== this.loadEpoch) return;
       const newNovels = data.novels || [];
 
       if (isLoadMore) {
-        this.userNovels.push(...newNovels);
+        const existingIds = new Set(this.userNovels.map(n => n.id));
+        this.userNovels = [...this.userNovels, ...newNovels.filter(n => !existingIds.has(n.id))];
       } else {
         this.userNovels = newNovels;
       }
 
       this.nextNovelUrl = data.next_url || '';
       this.hasLoadedNovels = true;
-      // 小说加载成功
       logger.debug(`[loadUserNovels] Success. NewItems: ${newNovels.length}, Total: ${this.userNovels.length}, HasNext: ${!!this.nextNovelUrl}`);
     } catch (e) {
-      logger.error(`[loadUserNovels] Failed: ${JSON.stringify(e)}`);
+      logger.error(`[loadUserNovels] Failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      this.isNovelLoading = false;
+      if (epoch === this.loadEpoch) {
+        this.isNovelLoading = false;
+      }
     }
   }
 
   // --- 交互逻辑 ---
   handleTabChange(index: number) {
     this.tabIndex = index;
-    const userId = this.userData?.user.id;
+    const userId = this.currentUserId || this.userData?.user.id;
     logger.debug(`[handleTabChange] Index: ${index}, UserId: ${userId}`);
     if (!userId) {
       logger.warn(`[handleTabChange] No userId found, skipping load.`);
@@ -332,28 +354,22 @@ export class UserDetailViewModel implements IIllustSwiperProvider {
     PixState.pageStack.pushPathByName('illust_detail', params, true);
   }
 
-  /** 详情页返回时定位到最后浏览的作品：必要时切回插画/漫画 tab，先滚外层 List 到内容区，再滚内层瀑布流 */
-  onLastViewed(id: number) {
+  /** 详情页浏览/退场前幕后静默同步位置（跨 Tab 由目标 WaterFlowView.onAppear 同步消费） */
+  onSyncPosition(id: number): boolean {
     let idx = this.userIllusts.findIndex(i => i.id === id);
     let targetTab = 0;
     if (idx < 0) {
       idx = this.userMangas.findIndex(i => i.id === id);
       targetTab = 1;
     }
-    if (idx < 0) return;
-    if (this.tabIndex === targetTab) {
-      this.restoreLastViewedPosition(idx);
-    } else {
-      // 切 tab 会更换数据源，等下一帧布局完成后再定位
+    if (idx < 0) return false;
+    const isCrossTab = this.tabIndex !== targetTab;
+    if (isCrossTab) {
       this.handleTabChange(targetTab);
-      setTimeout((): void => this.restoreLastViewedPosition(idx), 50);
     }
-  }
-
-  private restoreLastViewedPosition(idx: number) {
-    scrollFlowToLastViewed(this.flowScroller, idx, this.flowVisStart, this.flowVisEnd, () => {
+    return this.flowSlot(targetTab).alignToIndex(idx, () => {
       this.listScroller.scrollToIndex(1, false); // 外层 List：0 用户信息 / 1 内容区
-    });
+    }, isCrossTab);
   }
 
   async loadMoreCurrentData() {

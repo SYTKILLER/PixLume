@@ -1,7 +1,7 @@
 import { DetailPageParams, IIllustSwiperProvider } from "../common/entity/DetailEntity";
-import { scrollFlowToLastViewed } from "../common/utils/FlowScrollUtil";
+import { FlowScrollSlot } from "../common/utils/FlowScrollUtil";
 import { PixState } from "../entryability/AppState";
-import { PixivIllust, PixivNovel } from "../services/PixivTypes";
+import { PixivIllust, PixivListResult, PixivNovel } from "../services/PixivTypes";
 import { createLogger } from "../common/utils/Logger";
 import { pixiv } from "../services/PixivService";
 import { appSettings } from "../common/entity/SettingsModel";
@@ -108,8 +108,11 @@ class TrendViewModel implements IIllustSwiperProvider {
     }
   }
 
+  private loadEpoch: number = 0;
+
   // 强制重置并重新加载 (用于切换账号)
   public resetAndLoad() {
+    this.loadEpoch++;
     // 原地重置（页面 UI 持有各筛选页实例的引用，不能整体替换数组）
     for (const page of this.illustPages) {
       page.illusts = [];
@@ -190,31 +193,43 @@ class TrendViewModel implements IIllustSwiperProvider {
     }
     if (!isLoadMore && page.loaded && !force) return;
     if (isLoadMore && (this.isLoadingMore || !this.hasMoreOf(index))) return;
+    const epoch = this.loadEpoch;
     if (isLoadMore) this.isLoadingMore = true;
     page.isLoading = true;
     const task = (async () => {
       try {
         let newData: PixivIllust[] = [];
         if (index === 0) {
-          // 并行请求公开和私密，合并数据 (先公开后私密)
-          const results = await Promise.all([
-            pixiv.getFollowingIllusts('public', isLoadMore ? page.nextUrlPublic : undefined),
-            pixiv.getFollowingIllusts('private', isLoadMore ? page.nextUrlPrivate : undefined)
-          ]);
+          const emptyIllustRes: PixivListResult = { illusts: [], next_url: null };
+          const pubPromise = (!isLoadMore || page.nextUrlPublic)
+            ? pixiv.getFollowingIllusts('public', isLoadMore ? page.nextUrlPublic : undefined)
+            : Promise.resolve(emptyIllustRes);
+          const privPromise = (!isLoadMore || page.nextUrlPrivate)
+            ? pixiv.getFollowingIllusts('private', isLoadMore ? page.nextUrlPrivate : undefined)
+            : Promise.resolve(emptyIllustRes);
+          const results = await Promise.all([pubPromise, privPromise]);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPublic = results[0].next_url || '';
           page.nextUrlPrivate = results[1].next_url || '';
           newData = [...(results[0].illusts || []), ...(results[1].illusts || [])];
         } else if (index === 1) {
           const res = await pixiv.getFollowingIllusts('public', isLoadMore ? page.nextUrlPublic : undefined);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPublic = res.next_url || '';
           newData = res.illusts || [];
         } else {
           const res = await pixiv.getFollowingIllusts('private', isLoadMore ? page.nextUrlPrivate : undefined);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPrivate = res.next_url || '';
           newData = res.illusts || [];
         }
-        // 加载更多为纯追加，已有项不动；刷新为整体替换
-        page.illusts = isLoadMore ? [...page.illusts, ...newData] : newData;
+        if (isLoadMore) {
+          const existingIds = new Set(page.illusts.map(i => i.id));
+          page.illusts = [...page.illusts, ...newData.filter(i => !existingIds.has(i.id))];
+        } else {
+          const seen = new Set<number>();
+          page.illusts = newData.filter(i => { if (seen.has(i.id)) return false; seen.add(i.id); return true; });
+        }
         page.loaded = true;
         logger.debug(`[loadIllustPage] Filter: ${index}, Loaded ${newData.length} items.`);
       } catch (e) {
@@ -242,29 +257,43 @@ class TrendViewModel implements IIllustSwiperProvider {
     }
     if (!isLoadMore && page.loaded && !force) return;
     if (isLoadMore && (this.isLoadingMore || !this.hasMoreOf(index))) return;
+    const epoch = this.loadEpoch;
     if (isLoadMore) this.isLoadingMore = true;
     page.isLoading = true;
     const task = (async () => {
       try {
         let newData: PixivNovel[] = [];
         if (index === 0) {
-          const results = await Promise.all([
-            pixiv.getNovelFollow('public', isLoadMore ? page.nextUrlPublic : undefined),
-            pixiv.getNovelFollow('private', isLoadMore ? page.nextUrlPrivate : undefined)
-          ]);
+          const emptyNovelRes: PixivListResult = { novels: [], next_url: null };
+          const pubPromise = (!isLoadMore || page.nextUrlPublic)
+            ? pixiv.getNovelFollow('public', isLoadMore ? page.nextUrlPublic : undefined)
+            : Promise.resolve(emptyNovelRes);
+          const privPromise = (!isLoadMore || page.nextUrlPrivate)
+            ? pixiv.getNovelFollow('private', isLoadMore ? page.nextUrlPrivate : undefined)
+            : Promise.resolve(emptyNovelRes);
+          const results = await Promise.all([pubPromise, privPromise]);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPublic = results[0].next_url || '';
           page.nextUrlPrivate = results[1].next_url || '';
           newData = [...(results[0].novels || []), ...(results[1].novels || [])];
         } else if (index === 1) {
           const res = await pixiv.getNovelFollow('public', isLoadMore ? page.nextUrlPublic : undefined);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPublic = res.next_url || '';
           newData = res.novels || [];
         } else {
           const res = await pixiv.getNovelFollow('private', isLoadMore ? page.nextUrlPrivate : undefined);
+          if (epoch !== this.loadEpoch) return;
           page.nextUrlPrivate = res.next_url || '';
           newData = res.novels || [];
         }
-        page.novels = isLoadMore ? [...page.novels, ...newData] : newData;
+        if (isLoadMore) {
+          const existingIds = new Set(page.novels.map(n => n.id));
+          page.novels = [...page.novels, ...newData.filter(n => !existingIds.has(n.id))];
+        } else {
+          const seen = new Set<number>();
+          page.novels = newData.filter(n => { if (seen.has(n.id)) return false; seen.add(n.id); return true; });
+        }
         page.loaded = true;
       } catch (e) {
         logger.error(`[loadNovelPage] Failed: ${e.message}`);
@@ -313,37 +342,29 @@ class TrendViewModel implements IIllustSwiperProvider {
     await this.loadPage(this.filterIndex, true);
   }
 
-  // --- 详情页返回定位 ---
-  /** 各筛选页瀑布流滚动器：详情页返回时自动定位到最后浏览的作品 */
-  private flowScrollers: Scroller[] = [new Scroller(), new Scroller(), new Scroller()];
-  /** 各筛选页瀑布流可视区索引范围（WaterFlow.onScrollIndex 维护），用于返回定位的跳过判断 */
-  private flowVisRanges: number[][] = [[0, -1], [0, -1], [0, -1]];
+  // --- 详情页幕后静默同步 ---
+  /** 各筛选页瀑布流定位槽位 */
+  private flowSlots: FlowScrollSlot[] = [new FlowScrollSlot(), new FlowScrollSlot(), new FlowScrollSlot()];
   /** 页面注册的 Swiper 控制器：跨筛选页定位时联动翻页 */
   pageSwiperController?: SwiperController;
 
-  flowScroller(index: number): Scroller {
-    return this.flowScrollers[index];
+  flowSlot(index: number): FlowScrollSlot {
+    return this.flowSlots[index];
   }
 
-  setFlowVisibleRange(index: number, start: number, end: number) {
-    this.flowVisRanges[index] = [start, end];
-  }
-
-  /** 详情页返回时定位到最后浏览的作品：目标仍在页面内不动作，否则动画定位（时长受限） */
-  onLastViewed(id: number) {
-    if (appSettings.novel_mode) return; // 详情 Swiper 联动仅存在于插画模式
+  /** 详情页浏览/退场前幕后静默同步位置 */
+  onSyncPosition(id: number): boolean {
+    if (appSettings.novel_mode) return false;
     for (let p = 0; p < this.illustPages.length; p++) {
       const idx = this.illustPages[p].illusts.findIndex(i => i.id === id);
       if (idx < 0) continue;
-      const range = this.flowVisRanges[p];
       if (p !== this.filterIndex) {
         this.syncFilter(p);
-        this.pageSwiperController?.changeIndex(p);
+        this.pageSwiperController?.changeIndex(p, false);
       }
-      // 三页随 Swiper cachedCount(2) 常挂，滚动器已就绪；未挂上时静默跳过
-      scrollFlowToLastViewed(this.flowScrollers[p], idx, range[0], range[1]);
-      return;
+      return this.flowSlots[p].alignToIndex(idx);
     }
+    return false;
   }
 
 }

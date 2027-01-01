@@ -13,6 +13,7 @@ import { EmptyStateView } from "./CommonWidgets"
 import { batchSelect } from "./BatchSelect"
 import { pixiv } from "../services/PixivService"
 import { toastUtil } from "../common/utils/ToastUtils"
+import { FlowScrollSlot, flowHighlightState } from "../common/utils/FlowScrollUtil"
 
 const logger = createLogger('WaterFlowView')
 
@@ -28,6 +29,8 @@ export struct WaterFlowView {
   @Param nestedScroll: NestedScrollOptions | undefined = undefined
   /** 外部滚动器（用于标题栏联动等场景） */
   @Param scroller: Scroller | undefined = undefined
+  /** 统一瀑布流定位槽位（优先于 scroller，支持幕后静默预就位与挂载消费） */
+  @Param scrollSlot: FlowScrollSlot | undefined = undefined
   /** 空态文案（传入后列表为空时展示空态视图） */
   @Param emptyText: ResourceStr | undefined = undefined
   @Param emptyIcon: Resource = $r('sys.symbol.picture_slash')
@@ -47,7 +50,12 @@ export struct WaterFlowView {
   /** 可视区索引范围回调（onScrollIndex 转发）：详情页返回定位的"目标仍在页面内"跳过判断 */
   @Event onVisibleRange: (start: number, end: number) => void = (_start: number, _end: number) => {}
 
+  private get activeScroller(): Scroller | undefined {
+    return this.scrollSlot?.scroller ?? this.scroller
+  }
+
   aboutToDisappear(): void {
+    this.scrollSlot?.onDetach()
     if (batchSelect.active && batchSelect.kind === 'illust') {
       batchSelect.cancel()
     }
@@ -55,7 +63,7 @@ export struct WaterFlowView {
 
   build() {
     Stack() {
-      WaterFlow({ scroller: this.scroller }) {
+      WaterFlow({ scroller: this.activeScroller }) {
         ForEach(this.illustList, (illust: PixivIllust) => {
           FlowItem() {
             Column() {
@@ -80,6 +88,7 @@ export struct WaterFlowView {
             .borderRadius(16)
             .clip(true)
             .backgroundColor(appSettings.show_illust_title ? $r('app.color.card_bg') : Color.Transparent)
+            .overlay(this.CardHighlightOverlay(illust), { align: Alignment.TopStart })
           }
           .clip(true)
           .stateStyles({
@@ -123,11 +132,20 @@ export struct WaterFlowView {
       .margin({ left: PixState.PageMarginValue, right: PixState.PageMarginValue })
       .contentEndOffset(PixState.bottomRectHeight + this.contentEndOffset)
       .columnsTemplate(WaterFlowColumnsTemplate(PixState.widthBp)) // 瀑布流列数
+      .onAppear(() => {
+        this.scrollSlot?.onAttach()
+      })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          this.scrollSlot?.cancelPendingByUser()
+        }
+      })
       .onReachEnd(() => {
         logger.debug('滚动到瀑布流底部，开始加载更多');
         this.onReachEnd()
       })
       .onScrollIndex((start: number, end: number) => {
+        this.scrollSlot?.recordVisibleRange(start, end)
         this.onVisibleRange(start, end)
       })
 
@@ -140,6 +158,22 @@ export struct WaterFlowView {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 返回落地时的微呼吸聚焦高亮（纯视觉、不拦截手势） */
+  @Builder
+  CardHighlightOverlay(illust: PixivIllust) {
+    if (flowHighlightState.activeId === illust.id) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .borderRadius(16)
+        .border({ width: 2.5, color: PixState.currentThemeColor })
+        .backgroundColor('#1A0096FA')
+        .opacity(flowHighlightState.pulseOpacity)
+        .animation({ duration: 400, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
+    }
   }
 
   /** 卡片覆盖层：批量选择遮罩与勾选徽标 / 常规态右下角红心收藏角标（使用 overlay 贴合图片真实尺寸，避免撑大瀑布流卡片） */

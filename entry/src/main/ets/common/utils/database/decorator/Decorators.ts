@@ -20,9 +20,9 @@ export function Column(options: Omit<ColumnInfo, 'propertyKey'>) {
             propertyKey,  // 自动填充属性名
             ...options    // 合并提供的配置
         };
-        // 存储到类上，而非原型上
-        const columns = Reflect.getMetadata('columns', target.constructor) || [];
-        columns.push(columnInfo);
+        // 使用 getOwnMetadata 隔离继承链元数据，避免子类装饰器污染父类 columns 数组
+        const existing: ColumnInfo[] = Reflect.getOwnMetadata('columns', target.constructor) || [];
+        const columns = [...existing, columnInfo];
         Reflect.defineMetadata('columns', columns, target.constructor);
         console.debug(`Column decorator: ${propertyKey} stored on ${target.constructor.name}`);
     };

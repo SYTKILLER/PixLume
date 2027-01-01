@@ -23,6 +23,9 @@ export struct Login {
   /** 历史 / 跨设备同步账号列表（点击一键登录） */
   @Local savedAccounts: AccountContext[] = [];
   @Local quickLoggingUserId: string = '';
+  private readonly onSavedAccountsChanged = () => {
+    this.refreshSavedAccounts();
+  };
 
   aboutToAppear(): void {
     setTimeout(() => {
@@ -30,9 +33,15 @@ export struct Login {
     }, 50);
     if (!PixState.isAddingAccount) {
       this.refreshSavedAccounts();
-      EventHub.on(EventKey.SavedAccountsChanged, () => {
-        this.refreshSavedAccounts();
-      });
+      EventHub.on(EventKey.SavedAccountsChanged, this.onSavedAccountsChanged);
+    }
+  }
+
+  aboutToDisappear(): void {
+    EventHub.off(EventKey.SavedAccountsChanged, this.onSavedAccountsChanged);
+    // 路由模式（多账号添加）按返回键取消时复位标志位，避免残留
+    if (this.mode === 'router' && PixState.isAddingAccount) {
+      PixState.isAddingAccount = false;
     }
   }
 

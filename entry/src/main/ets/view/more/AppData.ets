@@ -49,7 +49,7 @@ struct AppData {
         onChange: () => {
           toastUtil.showAlertDialog({
             title: importConfirmStr,
-            message: `${overridePrefix}${illustHistoryStr}${overrideSuffix}`, // 导入将会覆盖当前的浏览记录，是否继续？
+            message: `导入将合并当前的${illustHistoryStr}（重复项按最新记录更新），是否继续？`,
             primaryButton: { value: importStr, action: () => appDataVM.importIllustHistory() },
             secondaryButton: { value: $r('app.string.cancel'), action: () => {} }
           });
@@ -73,7 +73,7 @@ struct AppData {
         onChange: () => {
           toastUtil.showAlertDialog({
             title: importConfirmStr,
-            message: `${overridePrefix}${searchHistoryStr}${overrideSuffix}`,
+            message: `导入将合并当前的${searchHistoryStr}（重复项保留最新时间），是否继续？`,
             primaryButton: { value: importStr, action: () => appDataVM.importSearchHistory() },
             secondaryButton: { value: $r('app.string.cancel'), action: () => {} }
           });
@@ -97,7 +97,7 @@ struct AppData {
         onChange: () => {
           toastUtil.showAlertDialog({
             title: importConfirmStr,
-            message: `${overridePrefix}${downloadHistoryStr}${overrideSuffix}`,
+            message: `导入将合并当前的${downloadHistoryStr}（已存在的作品自动跳过），是否继续？`,
             primaryButton: { value: importStr, action: () => appDataVM.importDownloadRecords() },
             secondaryButton: { value: $r('app.string.cancel'), action: () => {} }
           });
@@ -121,7 +121,7 @@ struct AppData {
         onChange: () => {
           toastUtil.showAlertDialog({
             title: importConfirmStr,
-            message: `${overridePrefix}${keywordDataStr}${overrideSuffix}`,
+            message: `导入将合并当前的${keywordDataStr}（重复关键词自动更新），是否继续？`,
             primaryButton: { value: importStr, action: () => appDataVM.importKeywords() },
             secondaryButton: { value: $r('app.string.cancel'), action: () => {} }
           });

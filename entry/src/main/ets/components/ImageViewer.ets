@@ -21,6 +21,8 @@ const UI_RADIUS = 28;
 @ComponentV2
 struct ZoomableImage {
   @Param imageUrl: string = ''
+  // 当前是否为 Swiper 展示页：离屏时自动复位缩放与平移，防止 cachedCount(1) 缓存页残留放大态
+  @Param isActive: boolean = true
   @Event onSingleTap: () => void = () => {}
   @Event onDismiss: () => void = () => {}
   @Event onDragProgress: (progress: number) => void = () => {}
@@ -67,6 +69,19 @@ struct ZoomableImage {
   private lastDoubleTapTime: number = 0
   // panOption 当前是否处于放大态方向，避免逐帧重复 set
   private panOptionZoomed: boolean = false
+
+  @Monitor('isActive')
+  onActiveChange(): void {
+    if (!this.isActive && (this.imgScale !== 1 || this.offsetX !== 0 || this.offsetY !== 0 || this.dragY !== 0)) {
+      this.imgScale = 1
+      this.offsetX = 0
+      this.offsetY = 0
+      this.dragY = 0
+      this.dragScale = 1
+      this.reportedZoomed = false
+      this.syncPanDirection()
+    }
+  }
 
   aboutToDisappear(): void {
     if (this.singleTapTimer >= 0) {
@@ -297,13 +312,11 @@ struct ZoomableImage {
             this.offsetX = this.clampOffset(this.panTargetX, true)
             this.offsetY = this.clampOffset(this.panStartOffsetY + event.offsetY, false)
           } else {
-            // 1x 态：仅响应下拉关闭
-            const dy = event.offsetY
-            if (dy > 0) {
-              this.dragY = dy
-              this.dragScale = Math.max(0.92, 1 - dy / 1500)
-              this.onDragProgress(this.clampBound(dy / 300, 0, 1))
-            }
+            // 1x 态：响应下拉关闭；中途不松手上推回 dy <= 0 时及时复位，避免悬空残留
+            const dy = Math.max(0, event.offsetY)
+            this.dragY = dy
+            this.dragScale = dy > 0 ? Math.max(0.92, 1 - dy / 1500) : 1
+            this.onDragProgress(dy > 0 ? this.clampBound(dy / 300, 0, 1) : 0)
           }
         })
         .onActionEnd((_event: GestureEvent) => {
@@ -420,6 +433,7 @@ export struct PixivImageViewer {
         ForEach(this.imageUrls, (image: PixivImage, index: number) => {
           ZoomableImage({
             imageUrl: ImageUtils.getImageUrlByQuality(image, appSettings.image_view_quality),
+            isActive: index === this.currentIndex,
             onSingleTap: () => {
               this.toggleBars()
             },
@@ -437,12 +451,14 @@ export struct PixivImageViewer {
               this.onZoomChange(zoomed)
             },
             onPageSwipe: (direction: number) => {
-              // 放大态拖到边界松手翻页：新图从 1x 开始，同时恢复 Swiper 手势翻页
+              // 放大态拖到边界松手翻页：新图从 1x 开始，同时通知宿主恢复外层 Swiper 手势
               if (direction > 0 && this.currentIndex < this.imageUrls.length - 1) {
                 this.imageZoomed = false
+                this.onZoomChange(false)
                 this.swiperController.showNext()
               } else if (direction < 0 && this.currentIndex > 0) {
                 this.imageZoomed = false
+                this.onZoomChange(false)
                 this.swiperController.showPrevious()
               }
             }
@@ -456,6 +472,10 @@ export struct PixivImageViewer {
       .disableSwipe(this.imageZoomed)
       .onChange((index) => {
         this.currentIndex = index;
+        if (this.imageZoomed) {
+          this.imageZoomed = false;
+          this.onZoomChange(false);
+        }
       })
       .width('100%')
       .height('100%')

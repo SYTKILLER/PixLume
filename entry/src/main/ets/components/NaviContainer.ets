@@ -1,6 +1,8 @@
 import UIConstants from "../common/constants/UIConstants"
 import { PixState } from "../entryability/AppState"
 import { KeyCode } from "@kit.InputKit"
+import { LongTakeAnimationProperties } from "../common/utils/customtransition/LongTakeAnimationProperties"
+import { SnapShotUtils } from "../common/utils/SnapShotUtils"
 
 
 @ComponentV2
@@ -13,6 +15,8 @@ export struct NaviContainer {
   @Param hideTitleBar: boolean = false
 
   @Param transitionEffect?: TransitionEffect = undefined
+  /** 可选一镜到底共享元素转场属性（由卡片点击进入详情页时传入） */
+  @Param longTake?: LongTakeAnimationProperties = undefined
 
   /** 内容区是否已滚动（由页面滚动回调驱动），控制标题栏毛玻璃渐入 */
   @Param contentScrolled: boolean = false
@@ -26,9 +30,10 @@ export struct NaviContainer {
 
   private pageStack: NavPathStack = new NavPathStack()
 
-  @Event onReady: (ctx: NavDestinationContext) => void
-  @Event onBackPressed: () => boolean
-  @Event onNaviDisAppear: () => void
+  @Event onReady: (ctx: NavDestinationContext) => void = () => {}
+  @Event onBackPressed: () => boolean = () => false
+  @Event onNaviWillDisappear: () => void = () => {}
+  @Event onNaviDisAppear: () => void = () => {}
   @Event onNaviShown: () => void = () => {}
   @Event onNaviHidden: () => void = () => {}
 
@@ -69,10 +74,28 @@ export struct NaviContainer {
           .alignItems(HorizontalAlign.Center)
         }
         .width('100%')
+        .height('100%')
+        .backgroundColor($r('sys.color.background_primary'))
+        .opacity(this.longTake?.isActive ? this.longTake.postPageOpacity : 1)
+
+        // 共享元素一镜到底截图过渡层（仅在转场动画期间短暂叠加显示）
+        if (this.longTake?.isActive && SnapShotUtils.pixelMap && this.longTake.snapShotOpacity > 0) {
+          Image(SnapShotUtils.pixelMap)
+            .size(this.longTake.snapShotSize)
+            .objectFit(ImageFit.Auto)
+            .position({ x: this.longTake.snapShotPositionX, y: this.longTake.snapShotPositionY })
+            .opacity(this.longTake.snapShotOpacity)
+            .hitTestBehavior(HitTestMode.None)
+        }
       }
-      .width('100%')
-      .height('100%')
+      .width(this.longTake?.isActive ? this.longTake.clipWidth : '100%')
+      .height(this.longTake?.isActive ? this.longTake.clipHeight : '100%')
+      .borderRadius(this.longTake?.isActive ? this.longTake.radius : 0)
+      .clip(this.longTake?.isActive ?? false)
+      .scale(this.longTake?.isActive ? { x: this.longTake.scaleValue, y: this.longTake.scaleValue } : { x: 1, y: 1 })
+      .translate(this.longTake?.isActive ? { x: this.longTake.translateX, y: this.longTake.translateY } : { x: 0, y: 0 })
     }
+    .backgroundColor(this.longTake?.isActive ? this.longTake.navDestinationBgColor : $r('sys.color.background_primary'))
     .height('100%')
     .hideToolBar(true)
     .menus(this.buttons)
@@ -83,7 +106,11 @@ export struct NaviContainer {
     .onBackPressed(() => {
       return this.onBackPressed()
     })
-    // NavDestination 销毁（pop 完成）时向外转发，供页面做返回清理（详情页回传最后浏览位置等）
+    // NavDestination 即将销毁（转场动画开始前）同步触发
+    .onWillDisappear(() => {
+      this.onNaviWillDisappear()
+    })
+    // NavDestination 销毁（pop 完成）时向外转发，供页面做返回清理
     .onDisAppear(() => {
       this.onNaviDisAppear()
     })

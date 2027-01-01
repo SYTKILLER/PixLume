@@ -18,15 +18,24 @@ const logger = createLogger('ShareUtil');
  */
 export class ShareUtil {
 
-  /** 渲染作品分享文本：占位符规则与「分享文本格式」设置页（ShareFormat）一致 */
+  /** 渲染作品分享文本：使用函数替换避免标题/画师名中的 $& / $$ 被 String.replace 异常展开 */
   static renderShareText(illust: PixivIllust): string {
     const tags = (illust.tags ?? []).map(tag => tag.name).join(', ');
-    return appSettings.share_text
-      .replace(/{title}/g, illust.title)
-      .replace(/{illust_id}/g, illust.id.toString())
-      .replace(/{user_name}/g, illust.user?.name ?? '')
-      .replace(/{uid}/g, illust.user?.id?.toString() ?? '')
-      .replace(/{tags}/g, tags);
+    const title = illust.title ?? '';
+    const illustId = illust.id.toString();
+    const userName = illust.user?.name ?? '';
+    const uid = illust.user?.id?.toString() ?? '';
+    return appSettings.share_text.replace(
+      /\{(title|illust_id|user_name|uid|tags)\}/g,
+      (_match: string, key: string): string => {
+        if (key === 'title') return title;
+        if (key === 'illust_id') return illustId;
+        if (key === 'user_name') return userName;
+        if (key === 'uid') return uid;
+        if (key === 'tags') return tags;
+        return _match;
+      }
+    );
   }
 
   /** 分享一段纯文本 */

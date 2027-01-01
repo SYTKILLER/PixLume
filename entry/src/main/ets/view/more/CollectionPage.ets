@@ -130,15 +130,12 @@ struct CollectionFilterPage {
           WaterFlowView({
             contentEndOffset: PixState.widthBp == 2 ? 56 : 16,
             illustList: collectionVM.illustPage(this.index).illusts,
-            scroller: collectionVM.flowScroller(this.index),
+            scrollSlot: collectionVM.flowSlot(this.index),
             emptyText: $r('app.string.no_data'),
             showBookmarkBadge: false, // 收藏页内已全为收藏，不显示角标
             batchWithUnfavorite: true,
             onBatchUnfavorited: () => { collectionVM.refreshPage(this.index); },
             onCardClick: (illust: PixivIllust) => { collectionVM.handleIllustClick(illust, this.pageStack); },
-            onVisibleRange: (start: number, end: number) => {
-              collectionVM.setFlowVisibleRange(this.index, start, end)
-            },
             onReachEnd: () => { collectionVM.loadMore(); }
           })
         }

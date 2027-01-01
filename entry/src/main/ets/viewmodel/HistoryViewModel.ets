@@ -6,6 +6,7 @@ import { IllustHistoryTable } from '../common/utils/database/impl/IllustHistoryD
 import { NovelHistoryTable } from '../common/utils/database/impl/NovelHistoryDao';
 import { createLogger } from '../common/utils/Logger';
 import { toastUtil } from '../common/utils/ToastUtils';
+import { ResourceUtils } from '../common/utils/ResourceUtil';
 import { _PixState } from '../entryability/AppState';
 import { PixivNovel } from '../services/PixivTypes';
 import { userBlacklistService } from '../common/utils/UserBlacklistService';
@@ -223,7 +224,7 @@ export class HistoryViewModel implements IIllustSwiperProvider {
   /** 清空所有历史 */
   clearAllHistory() {
     if (this.allList.length === 0) return;
-    const typeStr = this.isNovelMode() ? $r('app.string.novel') : $r('app.string.illust');
+    const typeStr = ResourceUtils.getString(this.isNovelMode() ? $r('app.string.novel') : $r('app.string.illust'));
     toastUtil.showAlertDialog({
       title: $r('app.string.clear_browse_history'),
       message: `确定要清空所有${typeStr}浏览历史吗？此操作不可恢复。`,

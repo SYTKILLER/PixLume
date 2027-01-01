@@ -20,7 +20,7 @@ export struct NovelListView {
   @Param enableBatchSelect: boolean = true
   /** 批量选择条是否附加「取消收藏」按钮（收藏管理页使用） */
   @Param batchWithUnfavorite: boolean = false
-  @Event onItemClick: (novel: PixivNovel) => void
+  @Event onItemClick: (novel: PixivNovel) => void = () => {}
   @Event onReachEnd: () => void
   @Event onBatchUnfavorited: () => void = () => {}
 

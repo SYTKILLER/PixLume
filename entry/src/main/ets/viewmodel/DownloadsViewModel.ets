@@ -15,6 +15,8 @@ import { directDownloader } from "../common/utils/network/DirectDownloader";
 import { ensureUgoiraFrames, ensureUgoiraZipPath, clearUgoiraFrames, UgoiraFrames, UgoiraSize } from "../common/utils/UgoiraCache";
 import { downloadNotifier } from "../common/utils/DownloadNotifier";
 import { _PixState } from "../entryability/AppState";
+import { extractRawNovelBody } from "../services/NovelExportService";
+import { util } from "@kit.ArkTS";
 
 const logger = createLogger('DownloadsViewModel')
 
@@ -43,6 +45,7 @@ export class DownloadsViewModel {
 
   @Trace displayList: DownloadRecordInfo[] = []
   @Trace tasks: DownloadRecordInfo[] = []
+  @Trace sandboxExistsMap: Map<string, boolean> = new Map()
 
   @Trace isEditMode: boolean = false
   @Trace currentPage: number = 0
@@ -51,13 +54,20 @@ export class DownloadsViewModel {
   private context: common.Context | null = null
   // 正在批量保存的作品 id，防止回调连续到达时重复弹窗
   private savingIllustIds: Set<number> = new Set()
-  // 直连引擎：进行中的任务 id（与系统任务统一计入并发上限）
+  // 直连/代理引擎：进行中的任务 id（与系统/动图任务统一计入并发上限）
   private activeDirectTaskIds: Set<string> = new Set()
-  // 直连引擎：待派发的任务队列（并发有空位时按序启动）
+  // 直连/代理引擎：待派发的任务队列（并发有空位时按序启动）
   private pendingDirectTasks: DownloadRecordInfo[] = []
   // 动图转码管线：进行中/待派发（与直连、系统任务统一计入并发上限）
   private activeUgoiraTaskIds: Set<string> = new Set()
   private pendingUgoiraTasks: DownloadRecordInfo[] = []
+  // 已删除/取消的任务 id 集合，防止在途下载或动图转码结束后重新落盘或弹窗保存
+  private cancelledTaskIds: Set<string> = new Set()
+  // 调度互斥锁：避免并发查询 request.agent.search 读到旧计数而超限派发
+  private isScheduling: boolean = false
+  private reschedulePending: boolean = false
+  // 单调递增任务序号，杜绝同毫秒 task_id 冲突
+  private taskSeq: number = 0
 
   // 公共请求头
   private readonly PIXIV_HEADERS: Record<string, string> = {
@@ -236,6 +246,7 @@ export class DownloadsViewModel {
       }).sort((a, b) => b.create_time - a.create_time);
 
       this.tasks.forEach(record => {
+        this.updateSandboxCache(record.filePath);
         if (record.task_id.startsWith('direct_') || record.task_id.startsWith('ugoira_')) return;
         if (record.status !== request.agent.State.COMPLETED &&
           record.status !== request.agent.State.FAILED &&
@@ -248,13 +259,32 @@ export class DownloadsViewModel {
     }
   }
 
-  /** 检查沙箱文件是否真实存在 */
+  /** 事件驱动更新指定路径的沙箱存在缓存 */
+  private updateSandboxCache(filePath: string | undefined, knownExists?: boolean): void {
+    if (!filePath) return;
+    const exists = knownExists !== undefined ? knownExists : this.isFileInSandbox(filePath);
+    if (this.sandboxExistsMap.get(filePath) !== exists) {
+      this.sandboxExistsMap.set(filePath, exists);
+    }
+  }
+
+  /** 渲染期零同步 IO 查询沙箱文件状态 */
+  hasSandboxFileCached(filePath: string | undefined): boolean {
+    if (!filePath) return false;
+    const cached = this.sandboxExistsMap.get(filePath);
+    if (cached !== undefined) return cached;
+    return false;
+  }
+
+  /** 检查沙箱文件是否真实存在（同步检测并顺带更新缓存） */
   isFileInSandbox(filePath: string | undefined): boolean {
     if (!filePath) return false;
     try {
-      // accessSync 是微秒级的本地校验，在这里使用不会卡 UI
-      return fs.accessSync(filePath);
+      const ok = fs.accessSync(filePath);
+      this.sandboxExistsMap.set(filePath, ok);
+      return ok;
     } catch (e) {
+      this.sandboxExistsMap.set(filePath, false);
       return false;
     }
   }
@@ -399,8 +429,8 @@ export class DownloadsViewModel {
     const fileName = this._generateSafeFileName(illustInfo, url);
     const filePath = `${this.downloadDir}/${fileName}`;
     try {
-      // 直连模式：系统下载服务无法自定义 DNS，入队时即改走 RCP 直连引擎（中途不切换引擎）
-      if (networkModeManager.isDirectModeForHost(this.hostOf(url))) {
+      // 代理模式或直连模式：系统下载服务不支持自定义代理与静态 DNS，统一交由 RCP 引擎接管
+      if (this.shouldUseDirectEngine(url)) {
         await this.addDirectIllustTask(db, illustInfo, url, filePath);
         return;
       }
@@ -465,7 +495,7 @@ export class DownloadsViewModel {
       const fileName = this._generateSafeFileName(illustInfo, url);
       const filePath = `${this.downloadDir}/${fileName}`;
       try {
-        if (networkModeManager.isDirectModeForHost(this.hostOf(url))) {
+        if (this.shouldUseDirectEngine(url)) {
           await this.addDirectIllustTask(db, illustInfo, url, filePath, true);
         } else {
           const task = await request.agent.create(context, this.getTaskConfig(url, fileName, filePath));
@@ -516,40 +546,23 @@ export class DownloadsViewModel {
     }
   }
 
-  /** 从 webviewNovelHtml 提取纯文本正文（批量小说下载用） */
+  /** 从 webviewNovelHtml 提取纯文本正文（复用转义感知状态机解析器，避免正则截断） */
   private extractPlainNovelText(html: string): string {
-    if (!html) return '';
-    try {
-      const match = html.match(/"text"\s*:\s*"([\s\S]*?)"\s*[,}]/);
-      if (match && match[1]) {
-        const textHtml = JSON.parse(`"${match[1]}"`) as string;
-        return textHtml
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<p>/gi, '\n')
-          .replace(/<\/p>/gi, '')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&nbsp;/g, ' ')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&amp;/g, '&')
-          .trim();
-      }
-    } catch (e) {
-      logger.warn(`extractPlainNovelText JSON fallback: ${getErrMsg(e)}`);
-    }
-    return html
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<p>/gi, '\n')
-      .replace(/<\/p>/gi, '')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&')
-      .trim();
+    return extractRawNovelBody(html);
   }
 
-  /** 直连引擎入队：建记录、入列表，交给派发器按并发上限启动 */
+  /** 代理模式或目标域名开启直连模式时均使用 RCP 引擎 */
+  private shouldUseDirectEngine(url: string): boolean {
+    return networkModeManager.isProxyActive || networkModeManager.isDirectModeForHost(this.hostOf(url));
+  }
+
+  /** 生成严格唯一任务 ID（单调递增序号避免同毫秒冲突） */
+  private nextTaskId(prefix: string, id: number): string {
+    this.taskSeq = (this.taskSeq + 1) % 1000000;
+    return `${prefix}_${id}_${Date.now()}_${this.taskSeq}`;
+  }
+
+  /** 直连/代理引擎入队：建记录、入列表，交给统一调度器按并发上限启动 */
   private async addDirectIllustTask(
     db: DownloadRecordTable,
     illustInfo: PixivIllust,
@@ -558,7 +571,7 @@ export class DownloadsViewModel {
     silent: boolean = false
   ) {
     const record = new DownloadRecordInfo();
-    record.task_id = `direct_${illustInfo.id}_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    record.task_id = this.nextTaskId('direct', illustInfo.id);
     record.illust_id = illustInfo.id;
     record.title = illustInfo.title;
     record.artistName = illustInfo.user?.name ?? '';
@@ -578,25 +591,75 @@ export class DownloadsViewModel {
   }
 
   private dispatchDirectTask(record: DownloadRecordInfo) {
+    this.cancelledTaskIds.delete(record.task_id);
     this.pendingDirectTasks.push(record);
-    this.dispatchNextDirectTask();
+    this.scheduleNextTasks();
   }
 
-  /** 按并发上限派发直连任务（系统任务与直连任务统一计数） */
-  private async dispatchNextDirectTask(): Promise<void> {
-    if (this.pendingDirectTasks.length === 0) return;
+  /** 获取当前总运行任务数（系统 + 直连 + 动图三类统一计数） */
+  private async getTotalRunningCount(): Promise<number> {
     let sysRunningCount = 0;
     try {
       sysRunningCount = (await request.agent.search({ state: request.agent.State.RUNNING })).length;
-    } catch (e) { /* 忽略：按 0 计 */ }
-    const limit = Number(appSettings.max_download_count) || 1;
-    while (this.pendingDirectTasks.length > 0 && this.activeDirectTaskIds.size + sysRunningCount < limit) {
-      const next = this.pendingDirectTasks.shift();
-      if (next) this.startDirectTask(next);
+    } catch (_e) { /* 忽略：按 0 计 */ }
+    return sysRunningCount + this.activeDirectTaskIds.size + this.activeUgoiraTaskIds.size;
+  }
+
+  /** 统一互斥调度器：严格受 max_download_count 约束，依次唤醒直连、动图与系统队列 */
+  private async scheduleNextTasks(): Promise<void> {
+    if (this.isScheduling) {
+      this.reschedulePending = true;
+      return;
+    }
+    this.isScheduling = true;
+    try {
+      const limit = Math.max(1, Number(appSettings.max_download_count) || 1);
+      let running = await this.getTotalRunningCount();
+
+      while (running < limit && this.pendingDirectTasks.length > 0) {
+        const next = this.pendingDirectTasks.shift();
+        if (!next || this.cancelledTaskIds.has(next.task_id)) continue;
+        this.startDirectTask(next);
+        running++;
+      }
+
+      while (running < limit && this.pendingUgoiraTasks.length > 0) {
+        const next = this.pendingUgoiraTasks.shift();
+        if (!next || this.cancelledTaskIds.has(next.task_id)) continue;
+        this.runUgoiraPipeline(next);
+        running++;
+      }
+
+      if (running < limit && this.context) {
+        try {
+          const waiting = await request.agent.search({ state: request.agent.State.INITIALIZED });
+          while (running < limit && waiting.length > 0) {
+            const tid = waiting.pop();
+            if (!tid || this.cancelledTaskIds.has(tid)) continue;
+            const sysTask = await this.getSysTask(tid);
+            if (!sysTask) continue;
+            try {
+              await sysTask.start();
+              running++;
+              const target = this.tasks.find(d => d.task_id === sysTask.tid);
+              if (target) target.status = request.agent.State.RUNNING;
+            } catch (_e) { /* ignore single start error */ }
+          }
+        } catch (_e) { /* ignore */ }
+      }
+    } finally {
+      this.isScheduling = false;
+      if (this.reschedulePending) {
+        this.reschedulePending = false;
+        this.scheduleNextTasks();
+      }
     }
   }
 
   private startDirectTask(record: DownloadRecordInfo) {
+    if (this.cancelledTaskIds.has(record.task_id)) {
+      return;
+    }
     const db = this.context ? getDownloadRecordTable(this.context) : null;
     const uiCtx = _PixState.Context;
     const fileName = record.filePath.substring(record.filePath.lastIndexOf('/') + 1) || record.title || 'image';
@@ -612,6 +675,7 @@ export class DownloadsViewModel {
       record.url,
       record.filePath,
       (percent: number, transferredSize?: number, totalSize?: number) => {
+        if (this.cancelledTaskIds.has(record.task_id)) return;
         record.progress = percent;
         if (uiCtx) {
           downloadNotifier.notifyProgress(
@@ -623,11 +687,17 @@ export class DownloadsViewModel {
             percent
           );
         }
-      }
+      },
+      record.task_id
     ).then(async (ok: boolean) => {
+      if (this.cancelledTaskIds.has(record.task_id)) {
+        await this.deleteFile(record.filePath);
+        return;
+      }
       if (ok) {
         record.status = request.agent.State.COMPLETED;
         record.progress = 100;
+        this.updateSandboxCache(record.filePath, true);
         await db?.updateStatus(record.task_id, request.agent.State.COMPLETED);
       } else {
         record.status = request.agent.State.FAILED;
@@ -639,6 +709,10 @@ export class DownloadsViewModel {
       // 与系统下载器一致：作品全部页结束后统一触发相册批量保存
       await this.trySaveIllustGroup(record.illust_id);
     }).catch(async () => {
+      if (this.cancelledTaskIds.has(record.task_id)) {
+        await this.deleteFile(record.filePath);
+        return;
+      }
       record.status = request.agent.State.FAILED;
       await db?.updateStatus(record.task_id, request.agent.State.FAILED);
       if (uiCtx) {
@@ -647,8 +721,8 @@ export class DownloadsViewModel {
       await this.trySaveIllustGroup(record.illust_id);
     }).finally(() => {
       this.activeDirectTaskIds.delete(record.task_id);
-      this.dispatchNextDirectTask();
-      this.dispatchNextUgoiraTask();
+      this.cancelledTaskIds.delete(record.task_id);
+      this.scheduleNextTasks();
     });
   }
 
@@ -694,7 +768,7 @@ export class DownloadsViewModel {
     const db = getDownloadRecordTable(context);
     const fileName = this._generateSafeFileName(illustInfo, '', 'gif');
     const record = new DownloadRecordInfo();
-    record.task_id = `ugoira_${illustInfo.id}_${Date.now()}`;
+    record.task_id = this.nextTaskId('ugoira', illustInfo.id);
     record.illust_id = illustInfo.id;
     record.title = illustInfo.title;
     record.artistName = illustInfo.user?.name ?? '';
@@ -766,28 +840,17 @@ export class DownloadsViewModel {
 
   /** 动图转码任务入队：并发上限与直连/系统任务统一计数 */
   private dispatchUgoiraTask(record: DownloadRecordInfo) {
+    this.cancelledTaskIds.delete(record.task_id);
     record.status = request.agent.State.INITIALIZED;
     record.progress = 0;
     this.pendingUgoiraTasks.push(record);
-    this.dispatchNextUgoiraTask();
-  }
-
-  /** 按并发上限派发动图转码任务 */
-  private async dispatchNextUgoiraTask(): Promise<void> {
-    if (this.pendingUgoiraTasks.length === 0) return;
-    let sysRunningCount = 0;
-    try {
-      sysRunningCount = (await request.agent.search({ state: request.agent.State.RUNNING })).length;
-    } catch (e) { /* 忽略：按 0 计 */ }
-    const limit = Number(appSettings.max_download_count) || 1;
-    while (this.pendingUgoiraTasks.length > 0
-      && this.activeDirectTaskIds.size + this.activeUgoiraTaskIds.size + sysRunningCount < limit) {
-      const next = this.pendingUgoiraTasks.shift();
-      if (next) this.runUgoiraPipeline(next);
-    }
+    this.scheduleNextTasks();
   }
 
   private runUgoiraPipeline(record: DownloadRecordInfo) {
+    if (this.cancelledTaskIds.has(record.task_id)) {
+      return;
+    }
     const db = this.context ? getDownloadRecordTable(this.context) : null;
     const uiCtx = _PixState.Context;
     const fileName = record.filePath.substring(record.filePath.lastIndexOf('/') + 1) || record.title || 'ugoira.gif';
@@ -800,12 +863,18 @@ export class DownloadsViewModel {
       downloadNotifier.notifyProgress(uiCtx, record.task_id, fileName, 0, 0, 0);
     }
     this.executeUgoiraPipeline(record, (progress: number) => {
+      if (this.cancelledTaskIds.has(record.task_id)) return;
       if (uiCtx) {
         downloadNotifier.notifyProgress(uiCtx, record.task_id, fileName, 0, 0, progress);
       }
     }).then(async () => {
+      if (this.cancelledTaskIds.has(record.task_id)) {
+        await this.deleteFile(record.filePath);
+        return;
+      }
       record.status = request.agent.State.COMPLETED;
       record.progress = 100;
+      this.updateSandboxCache(record.filePath, true);
       await db?.updateStatus(record.task_id, request.agent.State.COMPLETED);
       if (uiCtx) {
         downloadNotifier.notifyFinished(uiCtx, record.task_id, fileName, true);
@@ -813,6 +882,11 @@ export class DownloadsViewModel {
       // 与图片一致：作品组全部到终态后统一触发相册保存（ugoira 记录天然在分组过滤内）
       await this.trySaveIllustGroup(record.illust_id);
     }).catch(async (e: Object) => {
+      // 转码失败或取消时清理半成品损坏 GIF
+      await this.deleteFile(record.filePath);
+      if (this.cancelledTaskIds.has(record.task_id)) {
+        return;
+      }
       logger.error(`ugoira pipeline failed: ${getErrMsg(e)}`);
       record.status = request.agent.State.FAILED;
       await db?.updateStatus(record.task_id, request.agent.State.FAILED);
@@ -822,7 +896,8 @@ export class DownloadsViewModel {
       await this.trySaveIllustGroup(record.illust_id);
     }).finally(() => {
       this.activeUgoiraTaskIds.delete(record.task_id);
-      this.dispatchNextUgoiraTask();
+      this.cancelledTaskIds.delete(record.task_id);
+      this.scheduleNextTasks();
     });
   }
 
@@ -833,16 +908,24 @@ export class DownloadsViewModel {
    */
   private async executeUgoiraPipeline(record: DownloadRecordInfo, onNotify?: (progress: number) => void): Promise<void> {
     if (!this.context) throw new Error('context not ready');
+    const checkCancelled = () => {
+      if (this.cancelledTaskIds.has(record.task_id)) {
+        throw new Error('ugoira task cancelled');
+      }
+    };
+    checkCancelled();
     const illustId = record.illust_id;
 
     record.progress = 2;
     onNotify?.(2);
     const meta = await pixiv.getUgoiraMetadata(illustId);
+    checkCancelled();
     if (!meta?.zip_urls?.medium || !meta.frames || meta.frames.length === 0) {
       throw new Error('ugoira metadata incomplete');
     }
 
     const onProgress = (percent: number) => {
+      if (this.cancelledTaskIds.has(record.task_id)) return;
       record.progress = 5 + Math.floor(percent * 0.55);
       onNotify?.(record.progress);
     };
@@ -851,15 +934,21 @@ export class DownloadsViewModel {
     try {
       frames = await ensureUgoiraFrames(this.context, illustId, meta, usedSize, onProgress);
     } catch (e) {
+      checkCancelled();
       logger.warn(`ugoira 1080 zip failed, fallback to 600x600: ${getErrMsg(e)}`);
       usedSize = '600x600';
       frames = await ensureUgoiraFrames(this.context, illustId, meta, usedSize, onProgress);
     }
+    checkCancelled();
 
-    // 解首帧取尺寸（getImageInfo 不解码像素），计算总像素预算内的缩放
+    // 解首帧取尺寸（try/finally 确保 ImageSource 原生句柄释放）
     const firstSource = image.createImageSource(frames.paths[0]);
-    const imageInfo = await firstSource.getImageInfo();
-    await firstSource.release();
+    let imageInfo: image.ImageInfo;
+    try {
+      imageInfo = await firstSource.getImageInfo();
+    } finally {
+      try { await firstSource.release(); } catch (_e) { /* ignore */ }
+    }
     const frameW = imageInfo.size.width;
     const frameH = imageInfo.size.height;
     const totalBytes = frames.paths.length * frameW * frameH * 4;
@@ -872,12 +961,17 @@ export class DownloadsViewModel {
     const pixelMaps: image.PixelMap[] = [];
     try {
       for (let i = 0; i < frames.paths.length; i++) {
+        checkCancelled();
         const source = image.createImageSource(frames.paths[i]);
-        const pm = await source.createPixelMap({ desiredSize: { width: targetW, height: targetH } });
-        await source.release();
-        pixelMaps.push(pm);
+        try {
+          const pm = await source.createPixelMap({ desiredSize: { width: targetW, height: targetH } });
+          pixelMaps.push(pm);
+        } finally {
+          try { await source.release(); } catch (_e) { /* ignore */ }
+        }
         record.progress = 60 + Math.floor(((i + 1) / frames.paths.length) * 30);
       }
+      checkCancelled();
 
       const packer = image.createImagePacker();
       const ops: image.PackingOptionsForSequence = {
@@ -891,8 +985,8 @@ export class DownloadsViewModel {
       try {
         await packer.packToFileFromPixelmapSequence(pixelMaps, file.fd, ops);
       } finally {
-        fs.closeSync(file);
-        await packer.release();
+        try { fs.closeSync(file); } catch (_e) { /* ignore */ }
+        try { await packer.release(); } catch (_e) { /* ignore */ }
       }
     } finally {
       // 已解码帧及时释放原生内存
@@ -923,14 +1017,18 @@ export class DownloadsViewModel {
       const fileName = this._generateSafeNovelFileName(novel);
       const filePath = `${novelDir}/${fileName}`;
       const file = fs.openSync(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      fs.writeSync(file.fd, text);
-      fs.closeSync(file);
+      try {
+        fs.writeSync(file.fd, text);
+      } finally {
+        try { fs.closeSync(file); } catch (_e) { /* ignore */ }
+      }
+      this.updateSandboxCache(filePath, true);
 
       // 同一本小说重复保存时复用已有记录，只重写沙箱文件并再次导出
       let record = this.tasks.find(t => t.recordType === 'novel' && t.illust_id === novel.id);
       if (!record) {
         record = new DownloadRecordInfo();
-        record.task_id = `novel_${novel.id}_${Date.now()}`;
+        record.task_id = this.nextTaskId('novel', novel.id);
         record.illust_id = novel.id;
         record.title = novel.title;
         record.artistName = novel.user?.name;
@@ -1017,14 +1115,17 @@ export class DownloadsViewModel {
     }
   }
 
-  /** 纯函数：生成小说 TXT 文件名 */
+  /** 纯函数：生成小说 TXT 文件名（限制 UTF-8 字节长度防落盘超限） */
   private _generateSafeNovelFileName(novel: PixivNovel): string {
-    const safeTitle = (novel.title || `novel_${novel.id}`)
+    const rawTitle = (novel.title || `novel_${novel.id}`)
+      .replace(/\.\.+/g, '_')
       .replace(/[\\/:*?"<>|.]+/g, '_')
       .trim()
       .replace(/\s+/g, ' ')
       .replace(/^_|_$/g, '') || `novel_${novel.id}`;
-    return `${safeTitle}_${novel.id}.txt`;
+    const suffix = `_${novel.id}.txt`;
+    const safeTitle = truncateUtf8Bytes(rawTitle, 200 - suffix.length) || `novel`;
+    return `${safeTitle}${suffix}`;
   }
 
 
@@ -1039,26 +1140,32 @@ export class DownloadsViewModel {
 
   // 丢失任务重建
   private async recreateLostTask(record: DownloadRecordInfo) {
-    if (!record.url || !this.context) {
+    if (!this.context) {
       record.status = request.agent.State.FAILED;
       return;
     }
-    // 直连引擎任务：重走直连下载
-    if (record.task_id.startsWith('direct_')) {
-      logger.info(`restartTask: 直连任务重建: ${record.url}`);
+    // 动图转码任务（url 为空）：优先放行重跑整条管线
+    if (record.task_id.startsWith('ugoira_') || record.recordType === 'ugoira') {
+      logger.info(`restartTask: 动图转码任务重建: ${record.title}`);
+      record.status = request.agent.State.INITIALIZED;
+      record.progress = 0;
+      const db = getDownloadRecordTable(this.context);
+      await db.update(record);
+      this.dispatchUgoiraTask(record);
+      return;
+    }
+    if (!record.url) {
+      record.status = request.agent.State.FAILED;
+      return;
+    }
+    // 直连/代理引擎任务：重走 RCP 引擎
+    if (record.task_id.startsWith('direct_') || this.shouldUseDirectEngine(record.url)) {
+      logger.info(`restartTask: 直连/代理任务重建: ${record.url}`);
       record.status = request.agent.State.INITIALIZED;
       record.progress = 0;
       const db = getDownloadRecordTable(this.context);
       await db.update(record);
       this.dispatchDirectTask(record);
-      return;
-    }
-    // 动图转码任务：重跑整条管线
-    if (record.task_id.startsWith('ugoira_')) {
-      logger.info(`restartTask: 动图转码任务重建: ${record.title}`);
-      const db = getDownloadRecordTable(this.context);
-      await db.update(record);
-      this.dispatchUgoiraTask(record);
       return;
     }
     logger.info(`restartTask: 系统任务丢失, 使用链接重建: ${record.url}`);
@@ -1101,6 +1208,7 @@ export class DownloadsViewModel {
       if (target) {
         target.status = request.agent.State.COMPLETED;
         target.progress = 100;
+        this.updateSandboxCache(target.filePath, true);
         await db.updateStatus(task.tid, request.agent.State.COMPLETED);
         // 等同作品所有页下载结束后，合并为一次授权弹窗批量保存
         await this.trySaveIllustGroup(target.illust_id);
@@ -1137,24 +1245,13 @@ export class DownloadsViewModel {
   }
 
   private async TryRunNextTask() {
-    // 系统任务结束后腾出的并发额度，同样供待派发的动图转码任务使用
-    this.dispatchNextUgoiraTask();
-    const waiting = await request.agent.search({ state: request.agent.State.INITIALIZED });
-    if (waiting.length === 0) return;
-    const sysTask = await this.getSysTask(waiting.pop());
-    if (sysTask) {
-      const started = await this.TryRunTask(sysTask);
-      if (started) {
-        const target = this.tasks.find(d => d.task_id === sysTask.tid);
-        if (target) target.status = request.agent.State.RUNNING;
-      }
-    }
+    await this.scheduleNextTasks();
   }
 
   private async TryRunTask(task: request.agent.Task, resume: boolean = false) {
-    const running = await request.agent.search({ state: request.agent.State.RUNNING });
-    // 并发上限对系统任务与直连任务统一计数，避免两条链路加起来超限
-    if (running.length + this.activeDirectTaskIds.size < Number(appSettings.max_download_count)) {
+    const running = await this.getTotalRunningCount();
+    const limit = Math.max(1, Number(appSettings.max_download_count) || 1);
+    if (running < limit) {
       resume ? await task.resume() : await task.start();
       return true;
     }
@@ -1240,20 +1337,28 @@ export class DownloadsViewModel {
       const desFileUris = await phAccessHelper.showAssetsCreationDialog(srcUris, configs);
       logger.info(`[SaveDebug] 弹窗返回结果: ${JSON.stringify(desFileUris)}`);
       if (desFileUris && desFileUris.length > 0) {
-        // 逐个拷贝，任一张失败则跳过该张继续，其余不受影响
+        // 逐个拷贝，任一张失败则跳过该张继续，try/finally 确保 srcFd/destFd 必关闭
         let savedCount = 0;
         for (let i = 0; i < validItems.length && i < desFileUris.length; i++) {
+          let srcFd: fs.File | null = null;
+          let destFd: fs.File | null = null;
           try {
-            const srcFd = fs.openSync(validItems[i].filePath, fs.OpenMode.READ_ONLY);
-            const destFd = await fs.open(desFileUris[i], fs.OpenMode.WRITE_ONLY);
+            srcFd = fs.openSync(validItems[i].filePath, fs.OpenMode.READ_ONLY);
+            destFd = await fs.open(desFileUris[i], fs.OpenMode.WRITE_ONLY);
             await fs.copyFile(srcFd.fd, destFd.fd);
-            fs.closeSync(srcFd);
-            await fs.close(destFd.fd);
-            await this.deleteFile(validItems[i].filePath);
             savedCount++;
           } catch (e) {
-            logger.error(`[SaveDebug] 拷贝第 ${i} 张失败: ${JSON.stringify(e)}`);
+            logger.error(`[SaveDebug] 拷贝第 ${i} 张失败: ${getErrMsg(e as Object)}`);
+            continue;
+          } finally {
+            if (srcFd) {
+              try { fs.closeSync(srcFd); } catch (_e) { /* ignore */ }
+            }
+            if (destFd) {
+              try { await fs.close(destFd.fd); } catch (_e) { /* ignore */ }
+            }
           }
+          await this.deleteFile(validItems[i].filePath);
         }
         if (savedCount > 0) {
           toastUtil.showToast({ message: savedCount === 1
@@ -1272,11 +1377,22 @@ export class DownloadsViewModel {
 
   private async removeTask(task: DownloadRecordInfo) {
     if (!this.context) return;
+    // 1. 立即标记取消、移除待派发队列并中止正在进行的直连请求
+    this.cancelledTaskIds.add(task.task_id);
+    this.pendingDirectTasks = this.pendingDirectTasks.filter(t => t.task_id !== task.task_id);
+    this.pendingUgoiraTasks = this.pendingUgoiraTasks.filter(t => t.task_id !== task.task_id);
+    if (task.task_id.startsWith('direct_')) {
+      directDownloader.cancel(task.task_id);
+    }
     const db = getDownloadRecordTable(this.context);
     try { await request.agent.remove(task.task_id); } catch (e) { /* ignore */ }
     await this.deleteFile(task.filePath);
     if (task.id) await db.deleteByID(task.id);
     this.tasks = this.tasks.filter(f => f.task_id !== task.task_id);
+    // 非运行中任务（或已立即移出待派发队列）可直接清理取消标记
+    if (!this.activeDirectTaskIds.has(task.task_id) && !this.activeUgoiraTaskIds.has(task.task_id)) {
+      this.cancelledTaskIds.delete(task.task_id);
+    }
   }
 
   private async deleteFile(filePath: string | undefined) {
@@ -1285,6 +1401,8 @@ export class DownloadsViewModel {
       if (fs.accessSync(filePath)) await fs.unlink(filePath);
     } catch (e) {
       logger.warn("Delete file failed", e);
+    } finally {
+      this.updateSandboxCache(filePath, false);
     }
   }
 
@@ -1326,49 +1444,110 @@ export class DownloadsViewModel {
     };
   }
 
-  /** 纯函数：仅负责生成文件名（extOverride 用于动图等 URL 后缀不等于目标格式的场景） */
+  /** 纯函数：生成安全文件名（剥离 URL query/hash、二次清洗路径字符与 ..、限制 UTF-8 字节长度） */
   private _generateSafeFileName(illustInfo: PixivIllust, url: string, extOverride?: string): string {
-    // 获取后缀名
-    const extension = extOverride || url.split('.').pop() || 'jpg';
-    // 只提取页码数字部分（如 _p0 → "0"，_p12 → "12"）
-    const pageMatch = url.match(/_p(\d+)/);
-
-    // 提取并安全化各个字段
-    const safeIllustId = `${illustInfo.id}`;
-    const safePart = pageMatch ? pageMatch[1] : '0'; // 纯数字，单图默认 "0"
-    const safeUid = `${illustInfo.user?.id || '0'}`;
-
-    // 安全过滤：去除非法字符和点号，保留空格
-    const safeTitle = (illustInfo.title || 'Untitled')
-      .replace(/[\\/:*?"<>|.]+/g, '_')
-      .trim()
-      .replace(/\s+/g, ' ')
-      .replace(/^_|_$/g, '');
-    const safeUserName = (illustInfo.user?.name || 'Pixiv')
-      .replace(/[\\/:*?"<>|.]+/g, '_')
-      .trim()
-      .replace(/\s+/g, ' ')
-      .replace(/^_|_$/g, '');
-
-    // 读取模板，为空则使用默认模板
-    const template = appSettings.file_name.trim() || '{illust_id}_p{part}_{title}_{user_name}';
-
-    // 执行占位符替换
-    let fileName = template
-      .replace(/{illust_id}/g, safeIllustId)
-      .replace(/{part}/g, safePart)
-      .replace(/{title}/g, safeTitle)
-      .replace(/{user_name}/g, safeUserName)
-      .replace(/{uid}/g, safeUid);
-
-    // 兜底防错（防止用户在设置页瞎填一堆非法字符导致替换完为空）
-    if (!fileName || fileName.trim() === '') {
-      fileName = `pixiv_${safeIllustId}_p${safePart}`;
-    }
-
-    return `${fileName}.${extension}`;
+    return buildSafeDownloadFileName(
+      illustInfo.id,
+      illustInfo.title,
+      illustInfo.user?.id,
+      illustInfo.user?.name,
+      url,
+      appSettings.file_name,
+      extOverride
+    );
   }
 
+}
+
+/** UTF-8 安全字节截断（纯码点计算，不切破多字节字符或 emoji 代理对，避免超 255 字节文件系统上限） */
+export function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  if (!input || maxBytes <= 0) return '';
+  let result = '';
+  let usedBytes = 0;
+  let i = 0;
+  while (i < input.length) {
+    const code = input.codePointAt(i) ?? 0;
+    const charLen = code > 0xFFFF ? 2 : 1;
+    let byteLen = 1;
+    if (code <= 0x7F) {
+      byteLen = 1;
+    } else if (code <= 0x7FF) {
+      byteLen = 2;
+    } else if (code <= 0xFFFF) {
+      byteLen = 3;
+    } else {
+      byteLen = 4;
+    }
+    if (usedBytes + byteLen > maxBytes) {
+      break;
+    }
+    result += input.slice(i, i + charLen);
+    usedBytes += byteLen;
+    i += charLen;
+  }
+  return result;
+}
+
+/** 构造安全下载文件名（独立纯函数，便于单测验证） */
+export function buildSafeDownloadFileName(
+  illustId: number,
+  title: string | undefined,
+  uid: number | undefined,
+  userName: string | undefined,
+  url: string,
+  templateInput: string,
+  extOverride?: string
+): string {
+  // 先剥离 ?query 与 #hash 再提取扩展名
+  const cleanUrl = (url || '').split('#')[0].split('?')[0];
+  const lastSegment = cleanUrl.substring(cleanUrl.lastIndexOf('/') + 1);
+  const dotIdx = lastSegment.lastIndexOf('.');
+  const rawExt = extOverride || (dotIdx > 0 ? lastSegment.substring(dotIdx + 1) : 'jpg');
+  const extension = rawExt.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'jpg';
+
+  const pageMatch = cleanUrl.match(/_p(\d+)/);
+  const safeIllustId = `${illustId}`;
+  const safePart = pageMatch ? pageMatch[1] : '0';
+  const safeUid = `${uid || '0'}`;
+
+  const safeTitle = (title || 'Untitled')
+    .replace(/\.\.+/g, '_')
+    .replace(/[\\/:*?"<>|.]+/g, '_')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/^_|_$/g, '');
+  const safeUserName = (userName || 'Pixiv')
+    .replace(/\.\.+/g, '_')
+    .replace(/[\\/:*?"<>|.]+/g, '_')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/^_|_$/g, '');
+
+  const template = (templateInput || '').trim() || '{illust_id}_p{part}_{title}_{user_name}';
+
+  let fileName = template
+    .replace(/\{illust_id\}/g, () => safeIllustId)
+    .replace(/\{part\}/g, () => safePart)
+    .replace(/\{title\}/g, () => safeTitle)
+    .replace(/\{user_name\}/g, () => safeUserName)
+    .replace(/\{uid\}/g, () => safeUid);
+
+  // 对最终替换结果做二次路径与非法字符清洗，防止用户在模板中写入 / \ .. : 等
+  fileName = fileName
+    .replace(/\.\.+/g, '_')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .trim()
+    .replace(/^_+|_+$/g, '');
+
+  if (!fileName) {
+    fileName = `pixiv_${safeIllustId}_p${safePart}`;
+  }
+
+  // 限制 UTF-8 字节长度（保留扩展名和点号空间，严格 <= 200 字节）
+  const maxBaseBytes = Math.max(32, 200 - extension.length - 1);
+  fileName = truncateUtf8Bytes(fileName, maxBaseBytes).replace(/\.+$/, '') || `pixiv_${safeIllustId}_p${safePart}`;
+
+  return `${fileName}.${extension}`;
 }
 
 export const downloaderVM = new DownloadsViewModel();

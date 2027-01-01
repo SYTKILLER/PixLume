@@ -40,8 +40,7 @@ class KVdbUtil {
 
   /**
    * 创建或获取KVStore数据库
-   * @param storeId 数据库ID
-   * @param options 数据库配置选项
+   * 默认开启加密、关闭后台自动同步（跨设备同步由 AccountSync 按用户开关显式触发）
    */
   async getKVStore(): Promise<distributedKVStore.SingleKVStore> {
     if (!this.kvManager) {
@@ -50,11 +49,11 @@ class KVdbUtil {
 
     const defaultOptions: distributedKVStore.Options = {
       createIfMissing: true,
-      encrypt: false,
+      encrypt: true,
       backup: false,
-      autoSync: true,
+      autoSync: false,
       kvStoreType: distributedKVStore.KVStoreType.SINGLE_VERSION,
-      securityLevel: distributedKVStore.SecurityLevel.S1
+      securityLevel: distributedKVStore.SecurityLevel.S2
     };
 
     const finalOptions = this.options || defaultOptions;
@@ -69,12 +68,109 @@ class KVdbUtil {
             reject(err);
             return;
           }
-          console.info('Succeeded in getting KVStore.');
+          console.info(`Succeeded in getting KVStore: ${this.storeId}`);
           this.kvStore = store;
           resolve(store);
         }
       );
     });
+  }
+
+  /**
+   * 初始化加密 KVStore，并在首次升级时将旧明文库中的账号数据平滑迁移后销毁旧库。
+   * 主进程（EntryAbility）与卡片进程（WidgetService）必须使用同一 storeId 与 Options。
+   */
+  async initEncryptedWithMigration(
+    context: Context,
+    storeId: string = 'pixlume_sec',
+    legacyStoreId: string = 'pixlume',
+    migrateKeys: string[] = ['pixiv_accounts', 'refresh_token', 'active_user_id']
+  ): Promise<void> {
+    const encryptedOptions: distributedKVStore.Options = {
+      createIfMissing: true,
+      encrypt: true,
+      backup: false,
+      autoSync: false,
+      kvStoreType: distributedKVStore.KVStoreType.SINGLE_VERSION,
+      securityLevel: distributedKVStore.SecurityLevel.S2
+    };
+    await this.initKVManager(context, storeId, encryptedOptions);
+    if (!this.kvManager || !this.kvStore || legacyStoreId === storeId) {
+      return;
+    }
+
+    const alreadyMigrated = await this.hasKey('__kv_migrated_v1');
+    if (alreadyMigrated) {
+      return;
+    }
+
+    const legacyOptions: distributedKVStore.Options = {
+      createIfMissing: false,
+      encrypt: false,
+      backup: false,
+      autoSync: false,
+      kvStoreType: distributedKVStore.KVStoreType.SINGLE_VERSION,
+      securityLevel: distributedKVStore.SecurityLevel.S1
+    };
+
+    let legacyStore: distributedKVStore.SingleKVStore | undefined = undefined;
+    try {
+      legacyStore = await new Promise<distributedKVStore.SingleKVStore>((resolve, reject) => {
+        this.kvManager!.getKVStore<distributedKVStore.SingleKVStore>(
+          legacyStoreId,
+          legacyOptions,
+          (err, store: distributedKVStore.SingleKVStore) => {
+            if (err) {
+              reject(err);
+              return;
+            }
+            resolve(store);
+          }
+        );
+      });
+    } catch (_e) {
+      // 旧明文库不存在或已清理，直接标记完成迁移
+      try {
+        await this.putData('__kv_migrated_v1', '1');
+      } catch (_ignore) { /* ignore */ }
+      return;
+    }
+
+    try {
+      let migratedCount = 0;
+      for (const key of migrateKeys) {
+        const existsInNew = await this.hasKey(key);
+        if (existsInNew) continue;
+        try {
+          const val = await new Promise<string | number | boolean | Uint8Array>((resolve, reject) => {
+            legacyStore!.get(key, (err, data) => {
+              if (err) reject(err);
+              else resolve(data as string | number | boolean | Uint8Array);
+            });
+          });
+          if (val !== undefined && val !== '') {
+            await this.putData(key, val);
+            migratedCount++;
+          }
+        } catch (_notFound) {
+          // 单个键不存在时忽略
+        }
+      }
+      await this.putData('__kv_migrated_v1', '1');
+      console.info(`KVStore migration completed from ${legacyStoreId} to ${storeId}, keys=${migratedCount}`);
+    } finally {
+      try {
+        await new Promise<void>((resolve) => {
+          this.kvManager!.closeKVStore(this.appId, legacyStoreId, () => resolve());
+        });
+      } catch (_ignore) { /* ignore */ }
+      try {
+        await new Promise<void>((resolve) => {
+          this.kvManager!.deleteKVStore(this.appId, legacyStoreId, () => resolve());
+        });
+        console.info(`Legacy plaintext KVStore ${legacyStoreId} deleted.`);
+      } catch (_ignore) { /* ignore */ }
+    }
   }
 
   /**
@@ -147,7 +243,8 @@ class KVdbUtil {
           }
         });
       });
-      console.info(`KVStore.get Succeeded in getting ${key}. Value: ${value}`);
+      const sizeInfo = typeof value === 'string' ? `len=${value.length}` : typeof value;
+      console.info(`KVStore.get Succeeded in getting ${key} (${sizeInfo}).`);
       return value as T;
     } catch (error) {
       // 发生任何错误（包括键不存在）时，打印日志并返回默认值
@@ -231,26 +328,21 @@ class KVdbUtil {
   }
 
   /**
-   * 自动存储对象的所有属性
-   * @param objectName 对象名称（用作键前缀）
+   * 自动存储对象的所有属性（单键原子 JSON 存储，避免前缀碰撞与半写丢数据）
+   * @param objectName 对象名称
    * @param obj 要存储的对象
    */
   async putObject(objectName: string, obj: Record<string, any>): Promise<void> {
     if (!this.kvStore) {
       throw new Error('KVStore is not initialized.');
     }
-
-    const promises: Promise<void>[] = [];
-
-    // 遍历对象的所有属性
+    const filtered: Record<string, any> = {};
     for (const [key, value] of Object.entries(obj)) {
       if (value !== undefined && value !== null) {
-        const fullKey = `${objectName}_${key}`;
-        promises.push(this.putData(fullKey, value));
+        filtered[key] = value;
       }
     }
-
-    await Promise.all(promises);
+    await this.putData(`__obj__:${objectName}`, JSON.stringify(filtered));
     console.info(`Succeeded in storing object: ${objectName}`);
   }
 
@@ -277,27 +369,35 @@ class KVdbUtil {
   }
 
   /**
-   * 自动获取对象的所有属性
-   * @param objectName 对象名称（用作键前缀）
+   * 自动获取对象的所有属性（优先读取原子 JSON 键，兼容历史扁平键）
+   * @param objectName 对象名称
    * @returns 重建的对象
    */
   async getObject(objectName: string): Promise<Record<string, any>> {
     if (!this.kvStore) {
       throw new Error('KVStore.getObject is not initialized.');
     }
+    const jsonKey = `__obj__:${objectName}`;
+    if (await this.hasKey(jsonKey)) {
+      const raw = await this.getData<string>(jsonKey, '{}');
+      try {
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+      } catch (_e) {
+        return {};
+      }
+    }
     return new Promise((resolve, reject) => {
-      // 获取所有以 objectName_ 开头的键
-      this.kvStore!.getEntries(`${objectName}_`, (err, entries) => {
+      const prefix = `${objectName}_`;
+      this.kvStore!.getEntries(prefix, (err, entries) => {
         if (err) {
           console.error(`KVStore.getObject Failed to get object entries. Code:${err.code},message:${err.message}`);
           reject(err);
           return;
         }
         const obj: Record<string, any> = {};
-        // 重建对象
         entries.forEach(entry => {
-          // 移除前缀，获取原始属性名
-          const originalKey = entry.key.replace(`${objectName}_`, '');
+          const originalKey = entry.key.slice(prefix.length);
           obj[originalKey] = entry.value;
         });
         console.info(`KVStore.getObject Succeeded in getting object: ${objectName}`);
@@ -307,7 +407,7 @@ class KVdbUtil {
   }
 
   /**
-   * 更新对象的指定属性
+   * 更新对象的指定属性（原子合并写回）
    * @param objectName 对象名称
    * @param updates 要更新的属性对象
    */
@@ -315,22 +415,18 @@ class KVdbUtil {
     if (!this.kvStore) {
       throw new Error('KVStore is not initialized.');
     }
-
-    const promises: Promise<void>[] = [];
-
+    const current = await this.getObject(objectName);
     for (const [key, value] of Object.entries(updates)) {
       if (value !== undefined && value !== null) {
-        const fullKey = `${objectName}_${key}`;
-        promises.push(this.putData(fullKey, value));
+        current[key] = value;
       }
     }
-
-    await Promise.all(promises);
+    await this.putObject(objectName, current);
     console.info(`Succeeded in updating object: ${objectName}`);
   }
 
   /**
-   * 保存对象（支持部分更新或完全替换）
+   * 保存对象（支持部分更新或原子完全替换）
    * @param objectName 对象名称
    * @param data 要保存的数据对象
    * @param options 选项 { replace: boolean } 是否完全替换旧对象
@@ -343,24 +439,11 @@ class KVdbUtil {
     if (!this.kvStore) {
       throw new Error('KVStore is not initialized.');
     }
-    // 如果需要完全替换，先删除旧对象
     if (options?.replace) {
-      try {
-        await this.deleteObject(objectName);
-      } catch (error) {
-        // 如果对象不存在，忽略删除错误
-        console.warn(`KVStore.saveObject Object ${objectName} not found for replacement, proceeding to save.`);
-      }
+      await this.putObject(objectName, data);
+    } else {
+      await this.updateObject(objectName, data);
     }
-    // 保存新数据
-    const promises: Promise<void>[] = [];
-    for (const [key, value] of Object.entries(data)) {
-      if (value !== undefined && value !== null) {
-        const fullKey = `${objectName}_${key}`;
-        promises.push(this.putData(fullKey, value));
-      }
-    }
-    await Promise.all(promises);
     console.info(`KVStore.saveObject Succeeded in saving object: ${objectName} with replace: ${options?.replace}`);
   }
 
@@ -372,27 +455,23 @@ class KVdbUtil {
     if (!this.kvStore) {
       throw new Error('KVStore is not initialized.');
     }
+    const jsonKey = `__obj__:${objectName}`;
+    if (await this.hasKey(jsonKey)) {
+      await this.deleteData(jsonKey);
+    }
     return new Promise((resolve, reject) => {
-      // 先获取所有相关键
       this.kvStore!.getEntries(`${objectName}_`, (err, entries) => {
         if (err) {
           console.error(`KVStore.deleteObject Failed to get object entries for deletion. Code:${err.code},message:${err.message}`);
           reject(err);
           return;
         }
-        // 删除所有相关键
-        const deletePromises = entries.map(entry =>
-        new Promise<void>((deleteResolve, deleteReject) => {
-          this.kvStore!.delete(entry.key, (deleteErr) => {
-            if (deleteErr) {
-              deleteReject(deleteErr);
-            } else {
-              deleteResolve();
-            }
-          });
-        })
-        );
-        Promise.all(deletePromises)
+        const keys = entries.map(entry => entry.key);
+        if (keys.length === 0) {
+          resolve();
+          return;
+        }
+        this.deleteKeysBatch(keys)
           .then(() => {
             console.info(`KVStore.deleteObject Succeeded in deleting object: ${objectName}`);
             resolve();
@@ -450,7 +529,7 @@ class KVdbUtil {
           }
         });
 
-        console.info(`Found ${matchingKeys.length} keys with value: ${value}`);
+        console.info(`Found ${matchingKeys.length} matching keys.`);
         resolve(matchingKeys);
       });
     });
@@ -481,7 +560,7 @@ class KVdbUtil {
           }
         });
 
-        console.info(`Found ${matchingEntries.length} entries with value: ${value}`);
+        console.info(`Found ${matchingEntries.length} matching entries.`);
         resolve(matchingEntries);
       });
     });
@@ -523,7 +602,7 @@ class KVdbUtil {
       const entries = await this.getEntriesByValue(value);
       const deletePromises = entries.map(entry => this.deleteData(entry.key));
       await Promise.all(deletePromises);
-      console.info(`Successfully deleted ${entries.length} entries with value: ${value}`);
+      console.info(`Successfully deleted ${entries.length} matching entries.`);
       return entries.length;
     } catch (error) {
       console.error(`Failed to delete entries by value. Error: ${error}`);

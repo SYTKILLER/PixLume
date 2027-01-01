@@ -62,27 +62,59 @@ function extractEmbeddedImages(html: string): Record<string, string> {
   return map;
 }
 
-/** 从 webviewNovelHtml 提取原始正文字符串 */
-export function extractRawNovelBody(html: string): string {
-  if (!html) return '';
-  try {
-    const match = html.match(/"text"\s*:\s*"([\s\S]*?)"\s*[,}]/);
-    if (match && match[1]) {
-      return (JSON.parse(`"${match[1]}"`) as string)
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<p>/gi, '\n')
-        .replace(/<\/p>/gi, '')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/g, ' ')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&amp;/g, '&')
-        .trim();
+/**
+ * 转义感知 JSON 字符串字段提取器：正确跳过 \" 与 \\ 等转义序列，
+ * 避免正文含引号紧跟逗号/右花括号时被非贪婪正则提前截断。
+ */
+export function extractJsonStringField(source: string, fieldName: string): string | null {
+  if (!source) return null;
+  const token = `"${fieldName}"`;
+  let searchFrom = 0;
+  while (searchFrom < source.length) {
+    const keyIdx = source.indexOf(token, searchFrom);
+    if (keyIdx < 0) return null;
+    let p = keyIdx + token.length;
+    while (p < source.length && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) {
+      p++;
     }
-  } catch (e) {
-    logger.warn(`extractRawNovelBody JSON parse fallback: ${JSON.stringify(e)}`);
+    if (source[p] !== ':') {
+      searchFrom = keyIdx + token.length;
+      continue;
+    }
+    p++;
+    while (p < source.length && (source[p] === ' ' || source[p] === '\t' || source[p] === '\r' || source[p] === '\n')) {
+      p++;
+    }
+    if (source[p] !== '"') {
+      searchFrom = p;
+      continue;
+    }
+    const strStart = p;
+    p++;
+    let escaped = false;
+    while (p < source.length) {
+      const ch = source[p];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        const rawLiteral = source.substring(strStart, p + 1);
+        try {
+          return JSON.parse(rawLiteral) as string;
+        } catch (_e) {
+          return null;
+        }
+      }
+      p++;
+    }
+    return null;
   }
-  return html
+  return null;
+}
+
+function cleanNovelHtmlEntities(raw: string): string {
+  return raw
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<p>/gi, '\n')
     .replace(/<\/p>/gi, '')
@@ -91,7 +123,22 @@ export function extractRawNovelBody(html: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
     .trim();
+}
+
+/** 从 webviewNovelHtml 提取原始正文字符串 */
+export function extractRawNovelBody(html: string): string {
+  if (!html) return '';
+  const extracted = extractJsonStringField(html, 'text');
+  if (extracted !== null) {
+    return cleanNovelHtmlEntities(extracted);
+  }
+  // 回退时先剥离 <script> / <style> 块，防止页面脚本与样式污染正文
+  const stripped = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  return cleanNovelHtmlEntities(stripped);
 }
 
 /**

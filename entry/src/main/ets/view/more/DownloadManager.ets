@@ -26,8 +26,10 @@ struct DownloadManager {
   @Local showMenu: boolean = false
   @Local dVM: DownloadsViewModel = downloaderVM
   private pageStack: NavPathStack = new NavPathStack()
-  private panOptionL: PanGestureOptions = new PanGestureOptions({ direction: PanDirection.Left })
-  private panOptionR: PanGestureOptions = new PanGestureOptions({ direction: PanDirection.Right })
+  private panOptionHorizontal: PanGestureOptions = new PanGestureOptions({
+    direction: PanDirection.Horizontal,
+    distance: 40
+  })
 
   private downloadTabItems: SegmentButtonV2Items = new SegmentButtonV2Items([
     { text: $r('app.string.tasks') },
@@ -115,8 +117,8 @@ struct DownloadManager {
                 if (!this.dVM.isEditMode) {
                   Row({ space: 8 }) {
                     if (item.status === request.agent.State.COMPLETED) {
-                      // 保存标志（仅当沙箱有文件时显示）
-                      if (this.dVM.isFileInSandbox(item.filePath)) {
+                      // 保存标志（使用事件驱动缓存状态，避免渲染期同步 IO）
+                      if (this.dVM.hasSandboxFileCached(item.filePath)) {
                         Button({ type: ButtonType.Circle }) {
                           SymbolGlyph($r('sys.symbol.save'))
                             .fontSize(18)
@@ -137,8 +139,8 @@ struct DownloadManager {
                         .fontSize(20)
                         .fontColor([$r('sys.color.ohos_id_color_palette4')])
                     } else if (item.status === request.agent.State.RUNNING || item.status === request.agent.State.RETRYING) {
-                      // 下载中：显示进度和暂停
-                      Text(item.progress.toString() || '0%')
+                      // 下载中：显示进度百分比和暂停
+                      Text(`${item.progress ?? 0}%`)
                         .fontSize(14)
                         .fontColor($r('sys.color.ohos_id_color_emphasize'))
 
@@ -227,37 +229,29 @@ struct DownloadManager {
           opacity: 0,
           scale: { x: 0.95, y: 0.95 }
         })
-      // key 不能拼 status/progress：否则每次进度回调都销毁重建 ListItem，Progress 会从 0 重播动画。
-      // 状态和进度靠 DownloadRecordInfo 的 @Trace 原地刷新，Progress 自带从旧值到新值的过渡
-      }, (item: DownloadRecordInfo) => item.task_id + this.dVM.isFileInSandbox(item.filePath))
+      // key 固定为 task_id，避免在 ForEach key 生成器中执行同步 fs.accessSync 阻塞主线程
+      }, (item: DownloadRecordInfo) => item.task_id)
     }
     .width('100%')
     .layoutWeight(1)
     .padding({ left: 16, right: 16, top: 8 })
     .contentEndOffset(PixState.bottomRectHeight + (PixState.widthBp == 2 ? 56 : 0) || 16)
-    // 左滑手势
+    // 水平滑动切换筛选页：要求 onActionEnd 且大幅横向滑动（>= 80vp），避让 ListItem.swipeAction 侧滑删除
     .gesture(
-      PanGesture(this.panOptionL)
-        .onActionStart((event: GestureEvent) => {
-          if (event) {
-            const targetPage = this.dVM.currentPage == 3 ? 0 : this.dVM.currentPage + 1;
-            toastUtil.animateTo({ duration: 300, curve: Curve.EaseInOut }, () => {
-              this.dVM.currentPage = targetPage;
-            })
+      PanGesture(this.panOptionHorizontal)
+        .onActionEnd((event: GestureEvent) => {
+          if (!event || this.dVM.isEditMode) return;
+          if (Math.abs(event.offsetX) < 80 || Math.abs(event.offsetX) < Math.abs(event.offsetY) * 1.5) {
+            return;
           }
+          const targetPage = event.offsetX < 0
+            ? (this.dVM.currentPage === 3 ? 0 : this.dVM.currentPage + 1)
+            : (this.dVM.currentPage === 0 ? 3 : this.dVM.currentPage - 1);
+          toastUtil.animateTo({ duration: 300, curve: Curve.EaseInOut }, () => {
+            this.dVM.currentPage = targetPage;
+          });
         }),
-    )
-    // 右滑滑手势
-    .gesture(
-      PanGesture(this.panOptionR)
-        .onActionStart((event: GestureEvent) => {
-          if (event) {
-            const targetPage = this.dVM.currentPage == 0 ? 3 : this.dVM.currentPage - 1;
-            toastUtil.animateTo({ duration: 300, curve: Curve.EaseInOut }, () => {
-              this.dVM.currentPage = targetPage;
-            })
-          }
-        }),
+      GestureMask.Normal
     )
     if (this.dVM.isEditMode) {
       // 悬浮毛玻璃编辑底栏

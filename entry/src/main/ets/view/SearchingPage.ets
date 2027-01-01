@@ -315,12 +315,9 @@ export default struct SearchingPage {
           WaterFlowView({
             contentEndOffset: (PixState.TabBarVertical ? 125 : 160) + PixState.bottomRectHeight,
             illustList: this.vm.resultIllusts,
-            scroller: this.vm.flowScroller,
+            scrollSlot: this.vm.flowSlot,
             onCardClick: (illust) => {
               this.vm.handleIllustClick(illust)
-            },
-            onVisibleRange: (start: number, end: number) => {
-              this.vm.recordFlowVisibleRange(start, end)
             },
             onReachEnd: () => {
               // 只有非测试环境且当前不处于加载中时、存在下一页数据会触发数据更新

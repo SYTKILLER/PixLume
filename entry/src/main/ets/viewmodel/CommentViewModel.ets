@@ -60,9 +60,11 @@ export class CommentViewModel {
       );
 
       if (isRefresh) {
-        this.comments = res.comments;
+        this.comments = res.comments || [];
       } else {
-        this.comments.push(...res.comments);
+        const existingIds = new Set(this.comments.map(c => c.id));
+        const unique = (res.comments || []).filter(c => !existingIds.has(c.id));
+        this.comments = [...this.comments, ...unique];
       }
       this.nextUrl = res.next_url;
     } catch (e) {
@@ -73,28 +75,75 @@ export class CommentViewModel {
     }
   }
 
+  private cloneComment(
+    src: PixivComment,
+    replies: PixivComment[] | undefined,
+    repliesNextUrl: string | null | undefined,
+    hasReplies: boolean | undefined,
+    isLoadingReplies: boolean
+  ): PixivComment {
+    const copy: PixivComment = {
+      id: src.id,
+      comment: src.comment,
+      date: src.date,
+      user: src.user,
+      stamp: src.stamp,
+      parent_comment: src.parent_comment,
+      has_replies: hasReplies,
+      replies: replies,
+      repliesNextUrl: repliesNextUrl,
+      isLoadingReplies: isLoadingReplies
+    };
+    return copy;
+  }
+
   /**
    * 获取子评论 (楼中楼)
-   * @param parentCommentId 父评论 ID
+   * @param commentId 父评论 ID
    */
   async fetchCommentReplies(commentId: number) {
-    const comment = this.comments.find(c => c.id === commentId);
-    if (!comment) return;
+    const idx = this.comments.findIndex(c => c.id === commentId);
+    if (idx < 0) return;
+    const target = this.comments[idx];
+    if (target.isLoadingReplies) return;
 
-    // 初始化 replies 数组和加载状态
-    if (!comment.replies) comment.replies = [];
-    comment.isLoadingReplies = true;
+    const existingReplies = target.replies ? [...target.replies] : [];
+    const cursor = target.repliesNextUrl ?? undefined;
+
+    // 通过替换元素引用确保 ArkUI V2 观察到状态变化
+    this.comments[idx] = this.cloneComment(target, existingReplies, target.repliesNextUrl, target.has_replies, true);
+    this.comments = [...this.comments];
 
     try {
-      // ✅ 调用合并后的接口
-      const res = await pixiv.getCommentReplies(this.type, commentId);
-      comment.replies.push(...res.comments);
-      comment.repliesNextUrl = res.next_url;
-      comment.has_replies = true; // 标记已拉取
+      const res = await pixiv.getCommentReplies(this.type, commentId, cursor);
+      const latestIdx = this.comments.findIndex(c => c.id === commentId);
+      if (latestIdx < 0) return;
+      const latest = this.comments[latestIdx];
+      const currentReplies = latest.replies ? [...latest.replies] : [];
+      const seenIds = new Set(currentReplies.map(r => r.id));
+      const appended = (res.comments || []).filter(r => !seenIds.has(r.id));
+      this.comments[latestIdx] = this.cloneComment(
+        latest,
+        [...currentReplies, ...appended],
+        res.next_url || null,
+        true,
+        false
+      );
+      this.comments = [...this.comments];
     } catch (e) {
       logger.error('fetchCommentReplies error:', e);
-    } finally {
-      comment.isLoadingReplies = false;
+      const latestIdx = this.comments.findIndex(c => c.id === commentId);
+      if (latestIdx >= 0) {
+        const latest = this.comments[latestIdx];
+        this.comments[latestIdx] = this.cloneComment(
+          latest,
+          latest.replies,
+          latest.repliesNextUrl,
+          latest.has_replies,
+          false
+        );
+        this.comments = [...this.comments];
+      }
     }
   }
 

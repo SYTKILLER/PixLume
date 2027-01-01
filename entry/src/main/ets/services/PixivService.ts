@@ -121,9 +121,24 @@ export class PixivService {
     return this.auth.loginWithRefreshToken(refreshToken);
   }
 
-  /** 刷新当前激活账号的 Access Token */
+  /** 注册账号凭据持久化回调（供 401 自动刷新后回写加密存储） */
+  setOnAccountsChanged(callback: () => Promise<void> | void) {
+    this.auth.setOnAccountsChanged(callback);
+  }
+
+  /** 清空详情与推荐内存缓存（切换/移除账号时防止收藏态与 R-18 策略串号） */
+  clearCaches() {
+    this.detailCache.clear();
+    this.relatedCache.clear();
+  }
+
+  /** 刷新当前激活账号的 Access Token（走单飞锁且不覆写活跃账号） */
   async refreshAuthToken(): Promise<AccountContext> {
-    return this.auth.loginWithRefreshToken(this.auth.getCurrentRefreshToken());
+    const active = this.auth.getActiveAccount();
+    if (!active?.refreshToken) {
+      throw new Error('No active account to refresh');
+    }
+    return this.auth.refreshAccountToken(active.userId, active.refreshToken, false);
   }
 
   /** 加载并激活指定的 Refresh Token */
@@ -163,16 +178,25 @@ export class PixivService {
   /** 切换当前激活账号 */
   switchAccount(userId: string) {
     this.auth.switchAccount(userId);
+    this.clearCaches();
   }
 
   /** 登出并移除特定账号 */
   removeAccount(userId: string) {
     this.auth.removeAccount(userId);
+    this.clearCaches();
+  }
+
+  /** 清空所有内存账号会话与缓存（退出登录用） */
+  clearAllAccounts() {
+    this.auth.clearAllAccounts();
+    this.clearCaches();
   }
 
   /** 初始化账号数据 App启动时调用 */
   initAccounts(accounts: AccountContext[], activeId?: string) {
     this.auth.initAccounts(accounts, activeId);
+    this.clearCaches();
   }
 
   /** 获取当前激活的账号上下文 */
